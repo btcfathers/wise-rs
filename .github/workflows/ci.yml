@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          # macOS temporarily runs in ci-macos.yml (non-blocking): on
+          # 2026-12-30 GitHub-hosted macOS arm64 runners were congested and
+          # the job was cancelled without ever acquiring a runner, which
+          # continue-on-error does not cover. Move macOS back into this
+          # matrix once the congestion clears.
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev librsvg2-dev
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Test workspace
+        run: cargo test --workspace
+      - name: Build desktop app
+        run: cargo build --release --package wise --target ${{ matrix.target }}
+      - name: Build installer bundle
+        run: |
+          cargo install tauri-cli --version "^2" --locked
+          cargo tauri build --ci --target ${{ matrix.target }}

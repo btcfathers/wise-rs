@@ -1,0 +1,142 @@
+use std::{fs, path::PathBuf};
+
+pub mod cost;
+pub mod catalog;
+pub mod purchasing;
+pub mod sales;
+pub mod sync;
+pub mod transfers;
+pub mod ledgers;
+pub mod reports;
+pub mod governance;
+pub mod stocktake;
+pub mod backup;
+pub mod updates;
+
+use rusqlite::Connection;
+use std::sync::Mutex;
+use tauri::Manager;
+
+struct Database(Mutex<Connection>);
+
+fn database_path(app_data_dir: PathBuf) -> Result<PathBuf, String> {
+    fs::create_dir_all(&app_data_dir).map_err(|error| error.to_string())?;
+    Ok(app_data_dir.join("wise.sqlite3"))
+}
+
+fn open_database(path: PathBuf) -> Result<Connection, String> {
+    let db = Connection::open(path).map_err(|error| error.to_string())?;
+    governance::migrate(&db).map_err(|error| error.to_string())?;
+    catalog::migrate(&db).map_err(|error| error.to_string())?;
+    purchasing::migrate(&db).map_err(|error| error.to_string())?;
+    sales::migrate(&db).map_err(|error| error.to_string())?;
+    sync::migrate(&db).map_err(|error| error.to_string())?;
+    transfers::migrate(&db).map_err(|error| error.to_string())?;
+    ledgers::migrate(&db).map_err(|error| error.to_string())?;
+    stocktake::migrate(&db).map_err(|error| error.to_string())?;
+    backup::migrate(&db).map_err(|error| error.to_string())?;
+    Ok(db)
+}
+
+fn with_db<T>(state: &Database, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T, String> {
+    let db = state.0.lock().map_err(|error| error.to_string())?;
+    f(&db).map_err(|error| error.to_string())
+}
+fn with_db_mut<T>(state: &Database, f: impl FnOnce(&mut Connection) -> rusqlite::Result<T>) -> Result<T, String> {
+    let mut db = state.0.lock().map_err(|error| error.to_string())?;
+    f(&mut db).map_err(|error| error.to_string())
+}
+
+#[tauri::command] fn configure_backup(db: tauri::State<'_,Database>, directory:String, interval_seconds:Option<i64>, retention_count:Option<i64>)->Result<backup::BackupSettings,String>{with_db(&db,|c|backup::configure(c,&directory,interval_seconds.unwrap_or(backup::DEFAULT_INTERVAL_SECONDS),retention_count.unwrap_or(backup::DEFAULT_RETENTION_COUNT)))}
+#[tauri::command] fn backup_now(db: tauri::State<'_,Database>)->Result<backup::BackupArtifact,String>{with_db(&db,|c|backup::backup_now(c,backup::unix_now()))}
+#[tauri::command] fn restore_backup(db: tauri::State<'_,Database>, backup_path:String, pre_restore_directory:Option<String>)->Result<backup::RestoreResult,String>{with_db_mut(&db,|c|backup::restore(c,&backup_path,pre_restore_directory.as_deref(),backup::unix_now()))}
+#[tauri::command] fn backup_status(db: tauri::State<'_,Database>)->Result<backup::BackupStatus,String>{with_db(&db,backup::status)}
+#[tauri::command] fn check_update_manifest(manifest_json:String)->Result<updates::UpdateCheck,String>{updates::check_manifest(env!("CARGO_PKG_VERSION"),sync::PROTOCOL_VERSION,&manifest_json)}
+
+#[tauri::command] fn list_warehouses(db: tauri::State<'_, Database>) -> Result<Vec<catalog::Warehouse>, String> { with_db(&db, catalog::warehouses) }
+#[tauri::command] fn save_warehouse(db: tauri::State<'_, Database>, id: Option<i64>, code: String, name: String) -> Result<i64, String> { with_db(&db, |c| catalog::save_warehouse(c,id,&code,&name)) }
+#[tauri::command] fn retire_warehouse(db: tauri::State<'_, Database>, id: i64, retired: bool) -> Result<(), String> { with_db(&db, |c| catalog::retire_warehouse(c,id,retired)) }
+#[tauri::command] fn delete_warehouse(db: tauri::State<'_, Database>, id: i64) -> Result<(), String> { with_db(&db, |c| catalog::delete_warehouse(c,id)) }
+#[tauri::command] fn list_groups(db: tauri::State<'_, Database>) -> Result<Vec<catalog::Group>, String> { with_db(&db, catalog::groups) }
+#[tauri::command] fn save_group(db: tauri::State<'_, Database>, id: Option<i64>, name: String, default_warehouse_id: Option<i64>) -> Result<i64, String> { with_db(&db, |c| catalog::save_group(c,id,&name,default_warehouse_id)) }
+#[tauri::command] fn list_products(db: tauri::State<'_, Database>) -> Result<Vec<catalog::Product>, String> { with_db(&db, catalog::products) }
+#[tauri::command] fn save_product(db: tauri::State<'_, Database>, id: Option<i64>, code: String, name: String, specification: String, barcode: Option<String>, group_id: Option<i64>, default_warehouse_id: Option<i64>, base_unit: Option<String>) -> Result<i64, String> { with_db(&db, |c| catalog::save_product(c,id,&code,&name,&specification,barcode.as_deref(),group_id,default_warehouse_id,base_unit.as_deref().unwrap_or(""))) }
+#[tauri::command] fn retire_product(db: tauri::State<'_, Database>, id: i64, retired: bool) -> Result<(), String> { with_db(&db, |c| catalog::set_product_retired(c,id,retired)) }
+#[tauri::command] fn delete_group(db: tauri::State<'_, Database>, id: i64) -> Result<(), String> { with_db(&db, |c| catalog::delete_group(c,id)) }
+#[tauri::command] fn delete_product(db: tauri::State<'_, Database>, id: i64) -> Result<(), String> { with_db(&db, |c| catalog::delete_product(c,id)) }
+#[tauri::command] fn list_units(db: tauri::State<'_, Database>, product_id: i64) -> Result<Vec<catalog::Unit>, String> { with_db(&db, |c| catalog::units(c,product_id)) }
+#[tauri::command] fn add_unit(db: tauri::State<'_, Database>, product_id: i64, name: String, numerator: i64, denominator: i64) -> Result<i64, String> { with_db(&db, |c| catalog::add_unit(c,product_id,&name,numerator,denominator,false)) }
+#[tauri::command] fn search_products(db: tauri::State<'_, Database>, query: String) -> Result<Vec<catalog::SearchResult>, String> { with_db(&db, |c| catalog::search(c,&query)) }
+#[tauri::command] fn resolve_product_warehouse(db: tauri::State<'_, Database>, product_id: i64) -> Result<Option<i64>, String> { with_db(&db, |c| catalog::resolve_default(c,product_id)) }
+#[tauri::command] fn list_suppliers(db: tauri::State<'_, Database>) -> Result<Vec<purchasing::Supplier>, String> { with_db(&db,purchasing::suppliers) }
+#[tauri::command] fn save_supplier(db: tauri::State<'_, Database>, id: Option<i64>, code: String, name: String) -> Result<i64, String> { with_db(&db,|c|purchasing::save_supplier(c,id,&code,&name)) }
+#[tauri::command] fn list_purchases(db: tauri::State<'_, Database>) -> Result<Vec<purchasing::Purchase>, String> { with_db(&db,purchasing::purchases) }
+#[tauri::command] fn create_purchase(db: tauri::State<'_, Database>, supplier_id:i64, document_time:i64, basis:String, freight:i64, discount:i64, paid:i64, lines:Vec<purchasing::PurchaseInputLine>) -> Result<i64,String> { with_db_mut(&db,|c|sync::create_purchase_and_enqueue(c,supplier_id,document_time,&basis,freight,discount,paid,lines)) }
+#[tauri::command] fn cancel_purchase(db: tauri::State<'_, Database>, id:i64, document_time:i64) -> Result<(),String> { with_db_mut(&db,|c|purchasing::cancel_purchase(c,id,document_time)) }
+#[tauri::command] fn list_customers(db: tauri::State<'_, Database>) -> Result<Vec<sales::Customer>,String> { with_db(&db,sales::customers) }
+#[tauri::command] fn save_customer(db: tauri::State<'_, Database>,id:Option<i64>,code:String,name:String,kind:String)->Result<i64,String>{with_db(&db,|c|sales::save_customer(c,id,&code,&name,&kind))}
+#[tauri::command] fn list_prices(db:tauri::State<'_,Database>)->Result<Vec<sales::TierPrice>,String>{with_db(&db,sales::prices)}
+#[tauri::command] fn set_product_prices(db:tauri::State<'_,Database>,product_id:i64,retail:i64,trade:i64,project:i64)->Result<(),String>{with_db(&db,|c|sales::set_prices(c,product_id,retail,trade,project))}
+#[tauri::command] fn set_current_user(db:tauri::State<'_,Database>,name:String,role:String,machine_id:String,pin:Option<String>)->Result<governance::Actor,String>{with_db(&db,|c|governance::set_current_user(c,&name,&role,&machine_id,pin.as_deref()))}
+#[tauri::command] fn set_director_pin(db:tauri::State<'_,Database>,name:String,machine_id:String,new_pin:String)->Result<(),String>{with_db(&db,|c|governance::set_director_pin(c,&name,&machine_id,&new_pin))}
+#[tauri::command] fn current_user(db:tauri::State<'_,Database>)->Result<governance::Actor,String>{with_db(&db,governance::current_actor)}
+#[tauri::command] fn close_period(db:tauri::State<'_,Database>,period_key:String,from_ts:i64,to_ts:i64)->Result<(),String>{with_db(&db,|c|governance::close_period(c,&period_key,from_ts,to_ts))}
+#[tauri::command] fn reopen_period(db:tauri::State<'_,Database>,period_key:String)->Result<(),String>{with_db(&db,|c|governance::reopen_period(c,&period_key))}
+#[tauri::command] fn list_audit_log(db:tauri::State<'_,Database>)->Result<Vec<serde_json::Value>,String>{with_db(&db,governance::list_audit)}
+#[tauri::command] fn list_cancellation_requests(db:tauri::State<'_,Database>)->Result<Vec<serde_json::Value>,String>{with_db(&db,governance::list_cancellation_requests)}
+#[tauri::command] fn approve_cancellation(db:tauri::State<'_,Database>,request_id:i64,approve:bool,decision_time:i64)->Result<(),String>{with_db_mut(&db,|c|governance::decide_cancellation(c,request_id,approve,decision_time))}
+#[tauri::command] fn list_sales(db:tauri::State<'_,Database>)->Result<Vec<sales::Sale>,String>{with_db(&db,sales::list_sales)}
+#[tauri::command] fn create_sale(db:tauri::State<'_,Database>,customer_id:i64,tier:String,document_time:i64,discount:i64,paid:i64,lines:Vec<sales::SaleInputLine>)->Result<i64,String>{with_db_mut(&db,|c|sync::create_sale_and_enqueue(c,customer_id,&tier,document_time,discount,paid,lines))}
+#[tauri::command] fn cancel_sale(db:tauri::State<'_,Database>,id:i64,document_time:i64)->Result<(),String>{with_db_mut(&db,|c|sales::cancel_sale(c,id,document_time))}
+#[tauri::command] fn replace_sale(db:tauri::State<'_,Database>,sale_id:i64,customer_id:i64,tier:String,document_time:i64,discount:i64,paid:i64,lines:Vec<sales::SaleInputLine>)->Result<i64,String>{with_db_mut(&db,|c|sales::replace_sale(c,sale_id,customer_id,&tier,document_time,discount,paid,lines))}
+#[tauri::command] fn sync_status(db:tauri::State<'_,Database>,role:String)->Result<sync::SyncStatus,String>{with_db(&db,|c|sync::status(c,&role))}
+#[tauri::command] fn negative_stock_list(db:tauri::State<'_,Database>)->Result<Vec<sync::NegativeStock>,String>{with_db(&db,sync::negative_stock)}
+#[tauri::command] fn confirm_cross_warehouse(db:tauri::State<'_,Database>,global_id:String)->Result<(),String>{with_db(&db,|c|sync::confirm_warehouse(c,&global_id))}
+#[tauri::command] fn sync_now_command(db:tauri::State<'_,Database>,server_addr:String)->Result<sync::SyncStatus,String>{let addr:std::net::SocketAddr=server_addr.trim().parse().map_err(|_|"Địa chỉ máy chủ không hợp lệ; hãy nhập dạng IP:cổng trên mạng Tailscale.".to_string())?;with_db_mut(&db,|c|sync::sync_now(c,addr).map_err(rusqlite::Error::InvalidParameterName))}
+#[tauri::command] fn start_sync_server(app:tauri::AppHandle,server_addr:String)->Result<String,String>{let addr:std::net::SocketAddr=server_addr.trim().parse().map_err(|_|"Địa chỉ máy chủ không hợp lệ; hãy nhập dạng IP:cổng trên mạng Tailscale.".to_string())?;let dir=app.path().app_data_dir().map_err(|e|e.to_string())?;let path=database_path(dir)?;let bound=sync::start_server(addr,path).map_err(|e|format!("Không mở được máy chủ đồng bộ: {e}"))?;Ok(bound.to_string())}
+#[tauri::command] fn create_pairing_code(db:tauri::State<'_,Database>)->Result<String,String>{with_db(&db,|c|sync::create_pairing_code(c,sync::unix_now()))}
+#[tauri::command] fn pair_device(db:tauri::State<'_,Database>,code:String,device_id:String)->Result<String,String>{with_db(&db,|c|sync::pair_device(c,&code,&device_id,sync::unix_now()))}
+#[tauri::command] fn revoke_sync_device(db:tauri::State<'_,Database>,device_id:String)->Result<(),String>{with_db(&db,|c|sync::revoke_device(c,&device_id))}
+#[tauri::command] fn list_transfers(db:tauri::State<'_,Database>)->Result<Vec<transfers::Transfer>,String>{with_db(&db,transfers::list_transfers)}
+#[tauri::command] fn cancel_transfer(db:tauri::State<'_,Database>,id:i64,document_time:i64)->Result<(),String>{with_db_mut(&db,|c|sync::cancel_transfer_and_enqueue(c,id,document_time))}
+#[tauri::command] fn lookup_warranty_serial(db:tauri::State<'_,Database>,serial:String)->Result<Option<transfers::WarrantySerial>,String>{with_db(&db,|c|transfers::lookup_serial(c,&serial))}
+#[tauri::command] fn create_transfer(db:tauri::State<'_,Database>,document_time:i64,freight:i64,lines:Vec<transfers::TransferLine>)->Result<i64,String>{with_db_mut(&db,|c|sync::create_transfer_and_enqueue(c,document_time,freight,lines))}
+#[tauri::command] fn confirm_transfer_receipt(db:tauri::State<'_,Database>,id:i64,document_time:i64)->Result<(),String>{with_db_mut(&db,|c|sync::confirm_transfer_receipt_and_enqueue(c,id,document_time))}
+#[tauri::command] fn create_return(db:tauri::State<'_,Database>,document_time:i64,customer_id:Option<i64>,kind:String,lines:Vec<transfers::ReturnLine>)->Result<i64,String>{with_db_mut(&db,|c|sync::create_return_and_enqueue(c,document_time,customer_id,&kind,lines))}
+#[tauri::command] fn register_warranty_serial(db:tauri::State<'_,Database>,serial:String,product_id:i64,warehouse_id:i64,document_time:i64)->Result<(),String>{with_db(&db,|c|transfers::register_serial(c,&serial,product_id,warehouse_id,document_time))}
+#[tauri::command] fn sell_warranty_serial(db:tauri::State<'_,Database>,serial:String,sale_id:i64,customer_id:i64,sale_time:i64)->Result<(),String>{with_db(&db,|c|transfers::sell_serial(c,&serial,sale_id,customer_id,sale_time))}
+#[tauri::command] fn create_customer_payment(db:tauri::State<'_,Database>,sale_id:i64,payment_time:i64,amount:i64)->Result<i64,String>{with_db_mut(&db,|c|sync::create_customer_payment_and_enqueue(c,sale_id,payment_time,amount))}
+#[tauri::command] fn create_supplier_payment(db:tauri::State<'_,Database>,purchase_id:i64,payment_time:i64,amount:i64)->Result<i64,String>{with_db_mut(&db,|c|sync::create_supplier_payment_and_enqueue(c,purchase_id,payment_time,amount))}
+#[tauri::command] fn create_expense(db:tauri::State<'_,Database>,expense_type:String,expense_time:i64,amount:i64,memo:String)->Result<i64,String>{with_db_mut(&db,|c|sync::create_expense_and_enqueue(c,ledgers::ExpenseInput{expense_type,expense_time,amount,memo}))}
+#[tauri::command] fn cancel_customer_payment(db:tauri::State<'_,Database>,id:i64,payment_time:i64)->Result<(),String>{with_db_mut(&db,|c|sync::cancel_customer_payment_and_enqueue(c,id,payment_time))}
+#[tauri::command] fn cancel_supplier_payment(db:tauri::State<'_,Database>,id:i64,payment_time:i64)->Result<(),String>{with_db_mut(&db,|c|sync::cancel_supplier_payment_and_enqueue(c,id,payment_time))}
+#[tauri::command] fn cancel_expense(db:tauri::State<'_,Database>,id:i64,expense_time:i64)->Result<(),String>{with_db_mut(&db,|c|sync::cancel_expense_and_enqueue(c,id,expense_time))}
+#[tauri::command] fn profit_for_period(db:tauri::State<'_,Database>,from:i64,to:i64)->Result<ledgers::Profit,String>{with_db(&db,|c|ledgers::profit_for_period(c,from,to))}
+#[tauri::command] fn customer_ageing(db:tauri::State<'_,Database>,customer_id:i64,as_of:i64)->Result<Vec<ledgers::AgeingBucket>,String>{with_db(&db,|c|ledgers::customer_ageing(c,customer_id,as_of))}
+#[tauri::command] fn customer_refund_payable(db:tauri::State<'_,Database>,customer_id:i64)->Result<i64,String>{with_db(&db,|c|ledgers::customer_refund_payable(c,customer_id))}
+#[tauri::command] fn supplier_ageing(db:tauri::State<'_,Database>,supplier_id:i64,as_of:i64)->Result<Vec<ledgers::AgeingBucket>,String>{with_db(&db,|c|ledgers::supplier_ageing(c,supplier_id,as_of))}
+#[tauri::command] fn create_stocktake(db:tauri::State<'_,Database>,document_id:String,kind:String,document_time:i64,reason:String,lines:Vec<stocktake::StocktakeLine>)->Result<stocktake::StocktakeResult,String>{with_db_mut(&db,|c|stocktake::create_stocktake(c,&document_id,&kind,document_time,&reason,lines))}
+#[tauri::command] fn import_legacy_csv(db:tauri::State<'_,Database>,kind:String,csv:String,dry_run:bool,now:i64)->Result<stocktake::ImportReport,String>{with_db_mut(&db,|c|stocktake::import_legacy_csv(c,&kind,&csv,dry_run,now))}
+#[tauri::command] fn total_warehouse_report(db:tauri::State<'_,Database>,warehouse_id:Option<i64>,group_id:Option<i64>,as_of:i64)->Result<Vec<reports::StockRow>,String>{with_db(&db,|c|reports::total_warehouse(c,warehouse_id,group_id,as_of))}
+#[tauri::command] fn revenue_by_product_report(db:tauri::State<'_,Database>,from:i64,to:i64)->Result<Vec<reports::RevenueRow>,String>{with_db(&db,|c|reports::revenue_by_product(c,from,to))}
+#[tauri::command] fn revenue_by_industry_report(db:tauri::State<'_,Database>,from:i64,to:i64)->Result<Vec<reports::RevenueRow>,String>{with_db(&db,|c|reports::revenue_by_industry(c,from,to))}
+#[tauri::command] fn profit_report(db:tauri::State<'_,Database>,from:i64,to:i64)->Result<ledgers::Profit,String>{with_db(&db,|c|reports::profit(c,from,to))}
+#[tauri::command] fn stock_movement_report(db:tauri::State<'_,Database>,from:i64,to:i64,warehouse_id:Option<i64>,group_id:Option<i64>)->Result<Vec<reports::MovementRow>,String>{with_db(&db,|c|reports::stock_movement(c,from,to,warehouse_id,group_id))}
+#[tauri::command] fn customer_ageing_report(db:tauri::State<'_,Database>,as_of:i64)->Result<Vec<reports::AgeingSummary>,String>{with_db(&db,|c|reports::customer_ageing(c,as_of))}
+#[tauri::command] fn supplier_ageing_report(db:tauri::State<'_,Database>,as_of:i64)->Result<Vec<reports::AgeingSummary>,String>{with_db(&db,|c|reports::supplier_ageing(c,as_of))}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let app_data_dir = app.path().app_data_dir()?;
+            let path = database_path(app_data_dir).map_err(std::io::Error::other)?;
+            let db = open_database(path).map_err(std::io::Error::other)?;
+            app.manage(Database(Mutex::new(db)));
+            backup::spawn_scheduler(app.handle().clone());
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![list_warehouses,save_warehouse,retire_warehouse,delete_warehouse,list_groups,save_group,delete_group,list_products,save_product,retire_product,delete_product,list_units,add_unit,search_products,resolve_product_warehouse,list_suppliers,save_supplier,list_purchases,create_purchase,cancel_purchase,list_customers,save_customer,list_prices,set_product_prices,set_current_user,set_director_pin,current_user,close_period,reopen_period,list_audit_log,list_cancellation_requests,approve_cancellation,list_sales,create_sale,cancel_sale,replace_sale,sync_status,negative_stock_list,confirm_cross_warehouse,sync_now_command,start_sync_server,create_pairing_code,pair_device,revoke_sync_device,list_transfers,confirm_transfer_receipt,cancel_transfer,lookup_warranty_serial,create_transfer,create_return,register_warranty_serial,sell_warranty_serial,create_customer_payment,create_supplier_payment,create_expense,cancel_customer_payment,cancel_supplier_payment,cancel_expense,profit_for_period,customer_ageing,customer_refund_payable,supplier_ageing,total_warehouse_report,revenue_by_product_report,revenue_by_industry_report,profit_report,stock_movement_report,customer_ageing_report,supplier_ageing_report,create_stocktake,import_legacy_csv,configure_backup,backup_now,restore_backup,backup_status,check_update_manifest])
+        .run(tauri::generate_context!())
+        .expect("failed to run WISE");
+}

@@ -1,0 +1,191 @@
+//! Read-only reports built from the existing append-only ledgers.
+use rusqlite::{params, Connection};
+use serde::Serialize;
+
+use crate::ledgers;
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct StockRow {
+    pub product_id: i64,
+    pub product_code: String,
+    pub product_name: String,
+    pub group_id: Option<i64>,
+    pub group_name: Option<String>,
+    pub warehouse_id: Option<i64>,
+    pub warehouse_name: Option<String>,
+    pub quantity_milli: i64,
+    pub stock_value: i64,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct RevenueRow {
+    pub key_id: i64,
+    pub code: String,
+    pub name: String,
+    pub quantity_milli: i64,
+    pub returned_quantity_milli: i64,
+    pub revenue: i64,
+    pub returns: i64,
+    pub net_revenue: i64,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct MovementRow {
+    pub product_id: i64,
+    pub product_code: String,
+    pub product_name: String,
+    pub warehouse_id: i64,
+    pub warehouse_name: String,
+    pub opening_quantity_milli: i64,
+    pub opening_value: i64,
+    pub inbound_quantity_milli: i64,
+    pub inbound_value: i64,
+    pub outbound_quantity_milli: i64,
+    pub outbound_value: i64,
+    pub closing_quantity_milli: i64,
+    pub closing_value: i64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct AgeingSummary {
+    pub party_id: i64,
+    pub code: String,
+    pub name: String,
+    pub buckets: Vec<ledgers::AgeingBucket>,
+    pub total: i64,
+}
+
+pub fn total_warehouse(
+    db: &Connection,
+    warehouse_id: Option<i64>,
+    group_id: Option<i64>,
+    as_of: i64,
+) -> rusqlite::Result<Vec<StockRow>> {
+    let mut stmt = db.prepare(
+        "SELECT p.id,p.code,p.name,p.group_id,g.name,
+                CASE WHEN ?1 IS NULL THEN NULL ELSE ?1 END,
+                CASE WHEN ?1 IS NULL THEN NULL ELSE w.name END,
+                COALESCE(SUM(se.quantity_delta),0),COALESCE(SUM(se.value_delta),0)
+         FROM stock_entries se
+         JOIN products p ON p.id=se.product_id
+         LEFT JOIN product_groups g ON g.id=p.group_id
+         JOIN warehouses w ON w.id=se.warehouse_id
+         WHERE se.document_time < ?2
+           AND (?1 IS NULL OR se.warehouse_id=?1)
+           AND (?3 IS NULL OR p.group_id=?3)
+         GROUP BY p.id,p.code,p.name,p.group_id,g.name
+         ORDER BY p.code",
+    )?;
+    let rows = stmt.query_map(params![warehouse_id, as_of, group_id], |r| {
+        Ok(StockRow {
+            product_id: r.get(0)?, product_code: r.get(1)?, product_name: r.get(2)?,
+            group_id: r.get(3)?, group_name: r.get(4)?, warehouse_id: r.get(5)?,
+            warehouse_name: r.get(6)?, quantity_milli: r.get(7)?, stock_value: r.get(8)?,
+        })
+    })?.collect();
+    rows
+}
+
+fn revenue_rows(db: &Connection, from: i64, to: i64, by_warehouse: bool) -> rusqlite::Result<Vec<RevenueRow>> {
+    let (id_expr, code_expr, name_expr, group_expr, group_join) = if by_warehouse {
+        ("l.warehouse_id", "w.code", "w.name", "l.warehouse_id", "JOIN warehouses w ON w.id=l.warehouse_id")
+    } else {
+        ("l.product_id", "p.code", "p.name", "l.product_id", "JOIN products p ON p.id=l.product_id")
+    };
+    // The dynamic fragments are fixed internal SQL, not user input.
+    let sql = format!(
+        "SELECT {id_expr},{code_expr},{name_expr},SUM(l.base_quantity),
+                COALESCE((SELECT SUM(rl.quantity_milli) FROM return_lines rl
+                  JOIN returns rr ON rr.id=rl.return_id
+                  JOIN sale_lines osl ON osl.id=rl.original_sale_line_id
+                  JOIN sales ors ON ors.id=osl.sale_id
+                  WHERE rr.status='posted' AND rr.document_time>=?1 AND rr.document_time<?2
+                    AND ors.status='posted' AND {group_expr}=osl.{column}),0),
+                SUM(l.line_total),
+                COALESCE((SELECT SUM(rl.sale_amount)
+                  FROM return_lines rl JOIN returns rr ON rr.id=rl.return_id
+                  JOIN sale_lines osl ON osl.id=rl.original_sale_line_id
+                  JOIN sales ors ON ors.id=osl.sale_id
+                  WHERE rr.status='posted' AND rr.document_time>=?1 AND rr.document_time<?2
+                    AND ors.status='posted' AND {group_expr}=osl.{column}),0)
+         FROM sale_lines l JOIN sales s ON s.id=l.sale_id {group_join}
+         WHERE s.status='posted' AND s.document_time>=?1 AND s.document_time<?2
+         GROUP BY {id_expr},{code_expr},{name_expr} ORDER BY {code_expr}",
+        id_expr=id_expr, code_expr=code_expr, name_expr=name_expr,
+        group_expr=group_expr, column=if by_warehouse { "warehouse_id" } else { "product_id" },
+        group_join=group_join,
+    );
+    let mut stmt = db.prepare(&sql)?;
+    let rows = stmt.query_map(params![from, to], |r| {
+        let revenue: i64 = r.get(5)?;
+        let returns: i64 = r.get(6)?;
+        Ok(RevenueRow { key_id:r.get(0)?, code:r.get(1)?, name:r.get(2)?,
+            quantity_milli:r.get(3)?, returned_quantity_milli:r.get(4)?, revenue,
+            returns, net_revenue:revenue-returns })
+    })?.collect();
+    rows
+}
+
+pub fn revenue_by_product(db: &Connection, from: i64, to: i64) -> rusqlite::Result<Vec<RevenueRow>> { revenue_rows(db, from, to, false) }
+pub fn revenue_by_industry(db: &Connection, from: i64, to: i64) -> rusqlite::Result<Vec<RevenueRow>> { revenue_rows(db, from, to, true) }
+
+pub fn profit(db: &Connection, from: i64, to: i64) -> rusqlite::Result<ledgers::Profit> {
+    ledgers::profit_for_period(db, from, to)
+}
+
+pub fn stock_movement(db: &Connection, from: i64, to: i64, warehouse_id: Option<i64>, group_id: Option<i64>) -> rusqlite::Result<Vec<MovementRow>> {
+    let mut stmt = db.prepare(
+        "SELECT p.id,p.code,p.name,w.id,w.name,
+          COALESCE(SUM(CASE WHEN se.document_time < ?1 THEN se.quantity_delta ELSE 0 END),0),
+          COALESCE(SUM(CASE WHEN se.document_time < ?1 THEN se.value_delta ELSE 0 END),0),
+          COALESCE(SUM(CASE WHEN se.document_time>=?1 AND se.document_time<?2 AND se.quantity_delta>0 THEN se.quantity_delta ELSE 0 END),0),
+          COALESCE(SUM(CASE WHEN se.document_time>=?1 AND se.document_time<?2 AND se.value_delta>0 THEN se.value_delta ELSE 0 END),0),
+          COALESCE(SUM(CASE WHEN se.document_time>=?1 AND se.document_time<?2 AND se.quantity_delta<0 THEN -se.quantity_delta ELSE 0 END),0),
+          COALESCE(SUM(CASE WHEN se.document_time>=?1 AND se.document_time<?2 AND se.value_delta<0 THEN -se.value_delta ELSE 0 END),0)
+         FROM stock_entries se JOIN products p ON p.id=se.product_id
+         JOIN warehouses w ON w.id=se.warehouse_id
+         WHERE (?3 IS NULL OR se.warehouse_id=?3) AND (?4 IS NULL OR p.group_id=?4)
+         GROUP BY p.id,p.code,p.name,w.id,w.name ORDER BY w.name,p.code")?;
+    let rows = stmt.query_map(params![from,to,warehouse_id,group_id], |r| {
+        let oq:i64=r.get(5)?; let ov:i64=r.get(6)?; let iq:i64=r.get(7)?; let iv:i64=r.get(8)?;
+        let xq:i64=r.get(9)?; let xv:i64=r.get(10)?;
+        Ok(MovementRow { product_id:r.get(0)?, product_code:r.get(1)?, product_name:r.get(2)?, warehouse_id:r.get(3)?, warehouse_name:r.get(4)?,
+            opening_quantity_milli:oq, opening_value:ov, inbound_quantity_milli:iq, inbound_value:iv,
+            outbound_quantity_milli:xq, outbound_value:xv, closing_quantity_milli:oq+iq-xq, closing_value:ov+iv-xv })
+    })?.collect();
+    rows
+}
+
+fn summaries(db: &Connection, as_of: i64, customer: bool) -> rusqlite::Result<Vec<AgeingSummary>> {
+    let sql = if customer { "SELECT id,code,name FROM customers ORDER BY code" } else { "SELECT id,code,name FROM suppliers ORDER BY code" };
+    let mut stmt=db.prepare(sql)?;
+    let parties=stmt.query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    parties.into_iter().map(|(id,code,name)| {
+        let buckets=if customer { ledgers::customer_ageing(db,id,as_of)? } else { ledgers::supplier_ageing(db,id,as_of)? };
+        let total=buckets.iter().map(|b|b.amount).sum(); Ok(AgeingSummary{party_id:id,code,name,buckets,total})
+    }).collect()
+}
+pub fn customer_ageing(db:&Connection, as_of:i64)->rusqlite::Result<Vec<AgeingSummary>> { summaries(db,as_of,true) }
+pub fn supplier_ageing(db:&Connection, as_of:i64)->rusqlite::Result<Vec<AgeingSummary>> { summaries(db,as_of,false) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{catalog, purchasing, sales, sync, transfers};
+
+    fn setup() -> (Connection,i64,i64,i64,i64,i64) {
+        let mut db=Connection::open_in_memory().unwrap(); catalog::migrate(&db).unwrap(); purchasing::migrate(&db).unwrap(); sales::migrate(&db).unwrap(); sync::migrate(&db).unwrap(); transfers::migrate(&db).unwrap();
+        let a=catalog::save_warehouse(&db,None,"A","Kho A").unwrap(); let b=catalog::save_warehouse(&db,None,"B","Kho B").unwrap();
+        let g=catalog::save_group(&db,None,"Nhom ong",Some(a)).unwrap(); let p=catalog::save_product(&db,None,"P","Ong gia","",None,Some(g),Some(a),"cai").unwrap(); let u=catalog::units(&db,p).unwrap()[0].id;
+        let s=purchasing::save_supplier(&db,None,"SUP","NCC gia").unwrap();
+        purchasing::create_purchase(&mut db,s,10,"quantity",0,0,0,vec![purchasing::PurchaseInputLine{product_id:p,warehouse_id:a,paid_quantity:10_000,free_quantity:0,goods_value:1_000_000,value_weight:1_000_000}]).unwrap();
+        purchasing::create_purchase(&mut db,s,11,"quantity",0,0,0,vec![purchasing::PurchaseInputLine{product_id:p,warehouse_id:b,paid_quantity:5_000,free_quantity:0,goods_value:600_000,value_weight:600_000}]).unwrap();
+        (db,a,b,g,p,u)
+    }
+    fn line(p:i64,w:i64,u:i64,q:i64,price:i64)->sales::SaleInputLine { sales::SaleInputLine{product_id:p,warehouse_id:w,unit_id:u,quantity_milli:q,unit_price:price} }
+
+    #[test] fn total_stock_filters_and_values_sum_multiple_warehouses() { let (db,a,b,g,p,_)=setup(); let all=total_warehouse(&db,None,None,20).unwrap(); assert_eq!(all[0].quantity_milli,15_000); assert_eq!(all[0].stock_value,1_600_000); assert_eq!(total_warehouse(&db,Some(a),None,20).unwrap()[0].quantity_milli,10_000); assert_eq!(total_warehouse(&db,Some(b),Some(g),20).unwrap()[0].stock_value,600_000); assert_eq!(total_warehouse(&db,None,None,10).unwrap().len(),0); assert_eq!(p,all[0].product_id); }
+    #[test] fn revenue_product_and_industry_subtract_traceable_returns_and_honor_boundaries() { let (mut db,a,b,_g,p,u)=setup(); let s1=sales::create_sale(&mut db,1,"retail",20,0,0,vec![line(p,a,u,1_000,200_000)]).unwrap(); let _s2=sales::create_sale(&mut db,1,"retail",21,0,0,vec![line(p,b,u,1_000,300_000)]).unwrap(); let sl:i64=db.query_row("SELECT id FROM sale_lines WHERE sale_id=?1",[s1],|r|r.get(0)).unwrap(); transfers::create_return(&mut db,"r",22,Some(1),"customer",vec![transfers::ReturnLine{product_id:p,warehouse_id:a,quantity_milli:500,original_sale_line_id:Some(sl),damaged:false}]).unwrap(); let rows=revenue_by_product(&db,20,22).unwrap(); assert_eq!((rows[0].revenue,rows[0].returns,rows[0].net_revenue),(500_000,0,500_000)); let rows=revenue_by_product(&db,20,23).unwrap(); assert_eq!((rows[0].revenue,rows[0].returns,rows[0].net_revenue),(500_000,100_000,400_000)); assert_eq!(revenue_by_industry(&db,20,23).unwrap().iter().map(|x|x.net_revenue).sum::<i64>(),400_000); let a=profit(&db,20,23).unwrap(); let b=crate::ledgers::profit_for_period(&db,20,23).unwrap(); assert_eq!((a.revenue,a.returns,a.cost_of_goods,a.expenses,a.profit),(b.revenue,b.returns,b.cost_of_goods,b.expenses,b.profit)); assert_eq!(profit(&db,20,20).unwrap().revenue,0); }
+    #[test] fn movement_reconciles_opening_plus_in_minus_out_with_transfer_and_return() { let (mut db,a,b,_g,p,u)=setup(); let sale=sales::create_sale(&mut db,1,"retail",15,0,0,vec![line(p,a,u,2_000,200_000)]).unwrap(); let transfer=transfers::create_transfer(&mut db,"move-1",16,0,vec![transfers::TransferLine{product_id:p,source_warehouse_id:a,receiving_warehouse_id:b,quantity_milli:2_000}]).unwrap(); transfers::confirm_receipt(&mut db,transfer,17).unwrap(); let sl:i64=db.query_row("SELECT id FROM sale_lines WHERE sale_id=?1",[sale],|r|r.get(0)).unwrap(); transfers::create_return(&mut db,"return-1",18,Some(1),"customer",vec![transfers::ReturnLine{product_id:p,warehouse_id:b,quantity_milli:500,original_sale_line_id:Some(sl),damaged:false}]).unwrap(); let out=stock_movement(&db,15,20,Some(a),None).unwrap()[0].clone(); assert_eq!((out.opening_quantity_milli,out.inbound_quantity_milli,out.outbound_quantity_milli,out.closing_quantity_milli),(10_000,0,4_000,6_000)); let received=stock_movement(&db,15,20,Some(b),None).unwrap()[0].clone(); assert_eq!((received.inbound_quantity_milli,received.closing_quantity_milli),(2_500,7_500)); assert_eq!(stock_movement(&db,20,20,None,None).unwrap().iter().map(|x|x.inbound_quantity_milli+x.outbound_quantity_milli).sum::<i64>(),0); }
+    #[test] fn ageing_summary_reuses_per_party_buckets_and_empty_profit_is_zero() { let (db,_a,_b,_g,_p,_u)=setup(); let customer=customer_ageing(&db,100).unwrap(); assert_eq!(customer[0].total,0); let supplier=supplier_ageing(&db,100).unwrap(); assert_eq!(supplier[0].total,1_600_000); let p=profit(&db,50,50).unwrap(); assert_eq!((p.revenue,p.returns,p.cost_of_goods,p.expenses,p.profit),(0,0,0,0,0)); }
+}

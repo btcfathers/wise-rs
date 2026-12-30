@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f5f7fa" />
+    <title>WISE</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <main class="setup-card">
+      <p class="eyebrow">WAREHOUSE · INVENTORY · SALES · EXPENSES</p>
+      <h1>Chào mừng đến với WISE</h1>
+      <p class="intro">Chọn cách máy tính này sẽ tham gia hệ thống.</p>
+      <section id="role-picker" aria-labelledby="role-heading">
+        <h2 id="role-heading">Vai trò của máy tính</h2>
+        <div class="choices">
+          <button type="button" data-role="server">
+            <strong>Máy chủ</strong>
+            <span>Lưu dữ liệu dùng chung và hoạt động như một quầy bán hàng.</span>
+          </button>
+          <button type="button" data-role="client">
+            <strong>Máy trạm</strong>
+            <span>Kết nối với máy chủ; vẫn có thể làm việc khi mất mạng.</span>
+          </button>
+        </div>
+        <p class="stub-note">Đây là màn hình thiết lập ban đầu. Kết nối và đồng bộ sẽ được bổ sung sau.</p>
+      </section>
+      <section id="role-confirmation" hidden aria-live="polite">
+        <h2>Đã chọn vai trò</h2>
+        <p id="selected-role"></p>
+        <button id="change-role" class="secondary" type="button">Chọn lại</button>
+      </section>
+    </main>
+    <main id="catalog-app" class="catalog-app" hidden>
+      <header class="catalog-header"><div><p class="eyebrow">WISE · DANH MỤC</p><h1>Quản lý kho và mặt hàng</h1></div><button id="role-back" class="secondary" type="button">Đổi vai trò</button></header>
+      <section id="sync-panel"><h2>Đồng bộ</h2><p id="sync-summary">Đang đọc trạng thái đồng bộ…</p><p id="negative-stock-summary">Chưa có dữ liệu đối soát tồn âm.</p><div id="negative-stock-list" class="catalog-list"></div><label>Địa chỉ máy chủ (IP Tailscale:cổng) <input id="sync-server-addr" placeholder="100.x.x.x:8787" /></label> <button id="sync-now" type="button">Đồng bộ ngay</button> <button id="sync-serve" type="button">Mở máy chủ đồng bộ</button></section>
+      <p id="catalog-status" aria-live="polite"></p>
+      <section><h2>Tìm mặt hàng</h2><input id="product-search" type="search" placeholder="Mã, tên, quy cách hoặc mã vạch" /><div id="search-results" class="catalog-list"></div></section>
+      <div class="catalog-grid">
+        <section><h2>Kho</h2><form id="warehouse-form"><input name="id" type="hidden" /><input name="code" required placeholder="Mã kho" /><input name="name" required placeholder="Tên kho" /><button>Lưu kho</button><button type="reset" class="secondary">Mới</button></form><div id="warehouses" class="catalog-list"></div></section>
+        <section><h2>Nhóm hàng</h2><form id="group-form"><input name="id" type="hidden" /><input name="name" required placeholder="Tên nhóm" /><select name="defaultWarehouse"><option value="">Chưa có kho mặc định</option></select><button>Lưu nhóm</button><button type="reset" class="secondary">Mới</button></form><div id="groups" class="catalog-list"></div></section>
+      </div>
+      <section><h2>Mặt hàng</h2><form id="product-form" class="product-form"><input name="id" type="hidden" /><input name="code" required placeholder="Mã mặt hàng" /><input name="name" required placeholder="Tên mặt hàng" /><input name="baseUnit" required placeholder="Đơn vị gốc, ví dụ mét hoặc cái" /><input name="specification" placeholder="Quy cách, ví dụ phi 21" /><input name="barcode" placeholder="Mã vạch (tùy chọn)" /><select name="group"><option value="">Chưa phân nhóm</option></select><select name="defaultWarehouse"><option value="">Theo nhóm / chưa có</option></select><button>Lưu mặt hàng</button><button type="reset" class="secondary">Mới</button></form><p>Khi sửa mặt hàng, đơn vị gốc đã tạo sẽ được giữ nguyên.</p><div id="products" class="catalog-list"></div></section>
+      <section><h2>Đơn vị của mặt hàng</h2><form id="unit-form"><select name="product" required><option value="">Chọn mặt hàng</option></select><input name="name" required placeholder="Tên đơn vị" /><input name="numerator" required type="number" min="1" placeholder="Đơn vị gốc / đơn vị này" /><input name="denominator" value="1" required type="number" min="1" aria-label="Mẫu số" /><button>Thêm đơn vị</button></form><p>Đơn vị gốc được tạo tự động với hệ số 1. Các hệ số là phân số chính xác.</p><div id="units" class="catalog-list"></div></section>
+      <section><h2>Nhập hàng</h2><form id="supplier-form"><input name="code" required placeholder="Mã nhà cung cấp" /><input name="name" required placeholder="Tên nhà cung cấp" /><button>Lưu nhà cung cấp</button></form><div id="suppliers" class="catalog-list"></div>
+        <form id="purchase-line-form" class="product-form"><select name="supplier" required><option value="">Chọn nhà cung cấp</option></select><select name="product" required><option value="">Chọn mặt hàng</option></select><select name="unit" required><option value="">Đơn vị nhập</option></select><input name="paidQuantity" required inputmode="decimal" placeholder="SL mua" /><input name="freeQuantity" inputmode="decimal" value="0" placeholder="SL tặng" /><select name="warehouse" required><option value="">Kho nhập</option></select><input name="goodsValue" required type="number" min="0" step="1" placeholder="Tiền hàng (đ)" /><button type="button" id="add-purchase-line">Thêm dòng</button></form>
+        <form id="purchase-form"><label>Cơ sở phân bổ <select name="basis"><option value="value">Theo giá trị hàng</option><option value="quantity">Theo số lượng</option></select></label><input name="freight" type="number" min="0" step="1" value="0" placeholder="Cước/bốc xếp (đ)" /><input name="discount" type="number" min="0" step="1" value="0" placeholder="Chiết khấu (đ)" /><input name="paid" type="number" min="0" step="1" value="0" placeholder="Thanh toán ngay (đ)" /><button>Lưu phiếu nhập</button></form><div id="purchase-draft" class="catalog-list"></div><div id="purchases" class="catalog-list"></div>
+      </section>
+      <section id="transfers-returns"><h2>Chuyển kho, hàng trả và serial bảo hành</h2>
+        <form id="transfer-form" class="product-form"><select name="product" required><option value="">Mặt hàng</option></select><select name="source" required><option value="">Kho xuất</option></select><select name="receiving" required><option value="">Kho nhận</option></select><input name="quantity" required inputmode="decimal" placeholder="Số lượng, tối đa 3 số lẻ" /><input name="freight" type="number" min="0" step="1" value="0" placeholder="Phí chuyển (đ)" /><button>Tạo phiếu xuất chuyển</button></form>
+        <div id="transfers" class="catalog-list"></div>
+        <form id="return-form" class="product-form"><select name="kind"><option value="customer">Khách trả</option><option value="surplus">Hàng thừa công trình</option></select><select name="customer"><option value="">Khách (nếu có)</option></select><select name="product" required><option value="">Mặt hàng</option></select><select name="warehouse" required><option value="">Kho nhận hàng tốt</option></select><input name="quantity" required inputmode="decimal" placeholder="Số lượng trả" /><input name="saleLine" type="number" min="1" step="1" placeholder="ID dòng phiếu bán gốc (tùy chọn)" /><label><input name="damaged" type="checkbox" /> Hỏng / xước</label><button>Ghi phiếu trả</button></form>
+        <form id="serial-intake-form" class="product-form"><input name="serial" required placeholder="Serial" /><select name="product" required><option value="">Mặt hàng</option></select><select name="warehouse" required><option value="">Kho nhập</option></select><button>Ghi serial nhập kho</button></form>
+        <form id="serial-sale-form" class="product-form"><input name="serial" required placeholder="Serial" /><input name="saleId" required type="number" min="1" step="1" placeholder="Mã phiếu bán" /><select name="customer" required><option value="">Khách hàng</option></select><button>Gắn serial với phiếu bán</button></form>
+        <form id="serial-lookup-form"><input name="serial" required placeholder="Tra cứu serial bảo hành" /><button>Tra cứu</button></form><div id="serial-result" class="catalog-list"></div>
+      </section>
+      <section id="sales-section"><h2>Bán hàng</h2>
+        <div class="sales-grid"><form id="customer-form"><h3>Khách hàng</h3><input name="code" placeholder="Mã khách đại lý" /><input name="name" placeholder="Tên khách hàng" /><select name="kind"><option value="dealer">Đại lý</option><option value="retail">Khách lẻ</option></select><button>Lưu khách</button></form>
+          <form id="price-form"><h3>Bảng giá mặt hàng</h3><select name="product" required><option value="">Chọn mặt hàng</option></select><input name="retail" required type="number" min="0" step="1" placeholder="Giá lẻ (đ/đv gốc)" /><input name="trade" required type="number" min="0" step="1" placeholder="Giá thợ (đ/đv gốc)" /><input name="project" required type="number" min="0" step="1" placeholder="Giá công trình (đ/đv gốc)" /><button>Lưu ba bậc giá</button></form></div>
+        <div id="customers" class="catalog-list"></div>
+        <form id="sale-line-form" class="product-form"><label>Khách <select name="customer" required></select></label><label>Bậc giá <select name="tier"><option value="retail">Giá lẻ</option><option value="trade">Giá thợ</option><option value="project">Giá công trình</option></select></label><select name="product" required><option value="">Chọn mặt hàng</option></select><select name="unit" required><option value="">Đơn vị bán</option></select><input name="quantity" required inputmode="decimal" placeholder="Số lượng" /><select name="warehouse" required><option value="">Kho xuất</option></select><input name="unitPrice" required type="number" min="0" step="1" placeholder="Đơn giá đ/đv gốc" /><button type="button" id="add-sale-line">Thêm dòng bán</button></form>
+        <div id="sale-draft" class="catalog-list"></div><form id="sale-form"><input name="discount" type="number" min="0" step="1" value="0" placeholder="Chiết khấu (đ)" /><input name="paid" type="number" min="0" step="1" value="0" placeholder="Đã trả (đ)" /><button id="sale-submit">Ghi phiếu bán</button><button id="cancel-sale-edit" class="secondary" type="button" hidden>Bỏ sửa</button></form><div id="sales" class="catalog-list"></div>
+      </section>
+    </main>
+    <script src="./app.js"></script>
+  </body>
+</html>

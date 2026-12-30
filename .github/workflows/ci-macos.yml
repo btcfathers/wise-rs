@@ -1,0 +1,31 @@
+name: CI macOS (non-blocking)
+
+# Temporary (2026-12-30): GitHub-hosted macOS arm64 runners are congested
+# and jobs get cancelled waiting for a runner. macOS therefore runs in its
+# own workflow so it cannot turn the main CI red, while still building
+# whenever a runner is available. Merge back into ci.yml once the
+# congestion clears.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - name: Test workspace
+        run: cargo test --workspace
+      - name: Build desktop app
+        run: cargo build --release --package wise --target aarch64-apple-darwin
+      - name: Build installer bundle
+        run: |
+          cargo install tauri-cli --version "^2" --locked
+          cargo tauri build --ci --target aarch64-apple-darwin

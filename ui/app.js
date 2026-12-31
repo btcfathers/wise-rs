@@ -40,7 +40,7 @@ async function showRole(role) {
     document.querySelector("#auth-panel").hidden=true;
     document.querySelector("#actor-summary").textContent=`${s.actor.name} · ${s.actor.role==="director"?"Giám đốc":"Kế toán"} · ${s.actor.machine_id}`;
     catalogApp.hidden=false;
-    const savedAddr=localStorage.getItem("wise-sync-addr");if(savedAddr)document.querySelector("#sync-server-addr").value=savedAddr;
+    const savedAddr=role==="client"?localStorage.getItem("wise-sync-addr"):null;if(savedAddr)document.querySelector("#sync-server-addr").value=savedAddr;
     await refresh();
   } catch(err) {
     showAuth({setup_required:false,needs_login:false});
@@ -68,6 +68,10 @@ document.querySelector("#switch-user").addEventListener("click",async()=>{
 });
 async function refreshSync(role=localStorage.getItem("wise-role")) {
   const s=await call("sync_status",{role});
+  const server=s.server;
+  document.querySelector("#sync-server-status").textContent=[server?.listening_addr?`Máy chủ đồng bộ đang nghe tại ${server.listening_addr}.`:"Chưa mở máy chủ đồng bộ.",server?.error].filter(Boolean).join(" ");
+  const address=document.querySelector("#sync-server-addr");
+  if(server?.configured_addr&&!address.value)address.value=server.configured_addr;
   document.querySelector("#sync-summary").textContent=`${s.role==="server"?"Máy chủ":"Máy trạm"} · chưa đồng bộ: ${s.pending} phiếu · xung đột: ${s.conflicts} phiếu · đồng bộ thành công lần cuối: ${s.last_success_at?new Date(s.last_success_at*1000).toLocaleString("vi-VN"):"chưa có"} · tồn cập nhật lúc: ${s.stock_snapshot_at?new Date(s.stock_snapshot_at*1000).toLocaleString("vi-VN"):"chưa có"}`;
   document.querySelector("#sync-conflict-list").innerHTML=(s.rejected_documents??[]).map(d=>`<article><b>${esc(d.printed_number)}</b> · ${esc(d.reason)}<p>Chứng từ được giữ nguyên để đối soát với máy chủ. Tồn kho và công nợ trên máy trạm còn tạm tính; phiếu chưa được máy chủ ghi sổ.</p></article>`).join("");
   const money=n=>Number(n).toLocaleString("vi-VN")+" đ";
@@ -89,7 +93,7 @@ document.querySelector("#sync-panel")?.addEventListener("click",async e=>{const 
   if(b.dataset.resolvePayment){await call("resolve_sync_conflict",{globalId:b.dataset.resolvePayment,resolution:b.dataset.resolution,documentTime:Math.floor(Date.now()/1000)});showMessage("Đã chọn phương án đối soát; tiền hoàn còn chờ nhận thực tế.");await refreshSync();}
   if(b.dataset.confirmRefund){await call("mark_sync_refund_paid",{globalId:b.dataset.confirmRefund,documentTime:Math.floor(Date.now()/1000)});showMessage("Đã xác nhận nhận tiền hoàn thực tế.");await refreshSync();}
 }catch(err){showError(err);}});
-document.querySelector("#sync-serve")?.addEventListener("click",async()=>{try{const addr=document.querySelector("#sync-server-addr").value.trim();if(!addr)throw new Error("Hãy nhập địa chỉ máy chủ trên mạng Tailscale.");localStorage.setItem("wise-sync-addr",addr);const bound=await call("start_sync_server",{serverAddr:addr});showMessage(`Máy chủ đồng bộ đang nghe tại ${bound}.`);}catch(err){showError(err);}});
+document.querySelector("#sync-serve")?.addEventListener("click",async()=>{try{const addr=document.querySelector("#sync-server-addr").value.trim();if(!addr)throw new Error("Hãy nhập địa chỉ máy chủ trên mạng Tailscale.");const bound=await call("start_sync_server",{serverAddr:addr});document.querySelector("#sync-server-addr").value=bound;showMessage(`Máy chủ đồng bộ đang nghe tại ${bound}. Cấu hình đã lưu để tự mở lần sau.`);}catch(err){showError(err);}finally{try{await refreshSync();}catch{ /* Preserve the manual-start result. */ }}});
 async function refresh() {
   [warehouses, groups, products, suppliers] = await Promise.all([call("list_warehouses"),call("list_groups"),call("list_products"),call("list_suppliers")]);
   document.querySelector("#warehouses").innerHTML = warehouses.map(w => `<article><b>${esc(w.code)} · ${esc(w.name)}</b> ${w.retired?"<span>Đã ngừng</span>":`<button data-edit-warehouse="${w.id}">Sửa</button><button data-retire-warehouse="${w.id}">Ngừng dùng</button>`} ${w.retired?"":`<button class="secondary" data-delete-warehouse="${w.id}">Xóa nếu kho trống</button>`}</article>`).join("");

@@ -95,6 +95,23 @@ business data, credentials or server addresses may ever be committed.
 - The listener is configured with an explicit bind address and serves the
   versioned push, pull, and pairing endpoints using bounded HTTP requests.
 
+### 1.2 Acceptance items 11/12 startup decisions (2027-01-01)
+
+- Only a successful explicit "Mở máy chủ đồng bộ" action stores
+  `machine_role=server` and `server_bind_addr` in the local `sync_state` table.
+  The desktop setup reads these settings and opens that same listener without
+  requiring browser storage or another click. Unconfigured and client roles
+  never auto-listen. Unspecified-interface addresses are rejected; an explicit
+  ephemeral port is saved as the actual bound port.
+- A startup bind/configuration failure is a Vietnamese runtime status, not a
+  fatal setup error. Offline work remains available and manual open can retry.
+  Each process owns one listener; repeating open for its bound address succeeds
+  without another listener. A different address while listening is refused with
+  the active address shown. Failed open/persistence does not replace settings.
+- Listener status is process-local, so a stale database cannot claim that a
+  listener is running. Existing restore rules keep local `sync_state`
+  authoritative and do not import another machine's listener configuration.
+
 ## 2. Warehouses
 
 - The number of warehouses is defined by each user; nothing is hard-coded

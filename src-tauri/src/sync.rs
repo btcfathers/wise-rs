@@ -52,6 +52,7 @@ pub struct SyncStatus {
     pub payment_conflicts: Vec<SyncConflict>,
     pub supplier_balances: Vec<SupplierSyncBalance>,
     pub refunds: Vec<SyncRefund>,
+    pub server: Option<crate::sync_server::ServerStatus>,
 }
 
 /// Rejected envelopes remain in the outbox with their original printable identity.
@@ -173,7 +174,7 @@ pub fn status(db:&Connection,role:&str)->rusqlite::Result<SyncStatus> {
     })).collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(SyncStatus { pending, rejected_documents, payment_conflicts:list_sync_conflicts(db)?, supplier_balances, refunds:if has_suppliers {list_sync_refunds(db)?} else {Vec::new()},
         conflicts:db.query_row("SELECT COUNT(*) FROM (SELECT global_id FROM sync_conflicts WHERE status='pending' UNION SELECT global_id FROM sync_outbox WHERE status='conflict')", [], |r| r.get(0))?,
-        last_success_at:get("last_success_at")?, stock_snapshot_at:get("stock_snapshot_at")?, role:role.into() })
+        last_success_at:get("last_success_at")?, stock_snapshot_at:get("stock_snapshot_at")?, role:role.into(), server:None })
 }
 
 pub fn negative_stock(db:&Connection)->rusqlite::Result<Vec<NegativeStock>>{let mut s=db.prepare("SELECT p.code,p.name,w.code,w.name,b.quantity,b.value FROM stock_balances b JOIN products p ON p.id=b.product_id JOIN warehouses w ON w.id=b.warehouse_id WHERE b.quantity<0 ORDER BY p.code,w.code")?;let rows=s.query_map([],|r|Ok(NegativeStock{product_code:r.get(0)?,product_name:r.get(1)?,warehouse_code:r.get(2)?,warehouse_name:r.get(3)?,quantity_milli:r.get(4)?,value:Some(r.get(5)?)}))?.collect();rows}
@@ -515,20 +516,40 @@ pub fn pulled_negative_stock(db: &Connection) -> rusqlite::Result<Vec<NegativeSt
 }
 
 /// Start the sync server loop on a background thread with its own connection.
-/// Binds only the address the user configured (Tailscale/LAN), never a router port.
-pub fn start_server(addr: SocketAddr, db_path: std::path::PathBuf) -> std::io::Result<SocketAddr> {
-    let mut db=Connection::open(&db_path).map_err(std::io::Error::other)?;
-    for migrate_fn in [crate::governance::migrate,crate::catalog::migrate,crate::purchasing::migrate,crate::sales::migrate,migrate,crate::transfers::migrate,crate::ledgers::migrate,crate::stocktake::migrate] {
-        migrate_fn(&db).map_err(std::io::Error::other)?;
+pub struct RunningServer {
+    pub addr: SocketAddr,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl RunningServer {
+    pub fn is_running(&self) -> bool { self.worker.as_ref().is_some_and(|w| !w.is_finished()) }
+}
+
+impl Drop for RunningServer {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(worker) = self.worker.take() { let _ = worker.join(); }
     }
+}
+
+/// Owns the listener lifetime; binds only the explicitly configured interface.
+pub fn start_server(addr: SocketAddr, db_path: std::path::PathBuf) -> std::io::Result<RunningServer> {
+    if addr.ip().is_unspecified() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Hãy chọn địa chỉ Tailscale/LAN cụ thể."));
+    }
+    let mut db=crate::open_database(db_path).map_err(std::io::Error::other)?;
     let listener = TcpListener::bind(addr)?;
     let bound = listener.local_addr()?;
-    std::thread::spawn(move || {
-        loop {
-            if serve_once(&listener, &mut db).is_err() { std::thread::sleep(Duration::from_millis(50)); }
+    listener.set_nonblocking(true)?;
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done = stop.clone();
+    let worker = std::thread::Builder::new().name("wise-sync".into()).spawn(move || {
+        while !done.load(std::sync::atomic::Ordering::SeqCst) {
+            if serve_once(&listener, &mut db).is_err() { std::thread::sleep(Duration::from_millis(20)); }
         }
-    });
-    Ok(bound)
+    })?;
+    Ok(RunningServer { addr:bound, stop, worker:Some(worker) })
 }
 
 #[cfg(test)]

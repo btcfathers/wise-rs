@@ -5,6 +5,7 @@ pub mod catalog;
 pub mod purchasing;
 pub mod sales;
 pub mod sync;
+pub mod sync_server;
 pub mod transfers;
 pub mod ledgers;
 pub mod reports;
@@ -37,6 +38,14 @@ fn open_database(path: PathBuf) -> Result<Connection, String> {
     backup::migrate(&db).map_err(|error| error.to_string())?;
     Ok(db)
 }
+
+// Shared startup seam used by the desktop setup and restart regression.
+fn setup_sync_server(db: &Connection, path: PathBuf) -> sync_server::ServerRuntime {
+    sync_server::ServerRuntime::autostart(db, path)
+}
+
+#[cfg(test)]
+mod item11_12_tests;
 
 fn with_db<T>(state: &Database, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T, String> {
     let db = state.0.lock().map_err(|error| error.to_string())?;
@@ -96,11 +105,21 @@ fn with_db_mut<T>(state: &Database, f: impl FnOnce(&mut Connection) -> rusqlite:
 #[tauri::command] fn create_sale(db:tauri::State<'_,Database>,customer_id:i64,tier:String,document_time:i64,discount:i64,paid:i64,lines:Vec<sales::SaleInputLine>)->Result<i64,String>{with_db_mut(&db,|c|sync::create_sale_and_enqueue(c,customer_id,&tier,document_time,discount,paid,lines))}
 #[tauri::command] fn cancel_sale(db:tauri::State<'_,Database>,id:i64,document_time:i64)->Result<(),String>{with_db_mut(&db,|c|sync::cancel_sale_and_enqueue(c,id,document_time))}
 #[tauri::command] fn replace_sale(db:tauri::State<'_,Database>,sale_id:i64,customer_id:i64,tier:String,document_time:i64,discount:i64,paid:i64,lines:Vec<sales::SaleInputLine>)->Result<i64,String>{with_db_mut(&db,|c|sync::replace_sale_and_enqueue(c,sale_id,customer_id,&tier,document_time,discount,paid,lines))}
-#[tauri::command] fn sync_status(db:tauri::State<'_,Database>,role:String)->Result<sync::SyncStatus,String>{with_db(&db,|c|sync::status(c,&role))}
+#[tauri::command]
+fn sync_status(db:tauri::State<'_,Database>,server:tauri::State<'_,Mutex<sync_server::ServerRuntime>>,role:String)->Result<sync::SyncStatus,String>{
+    let mut status=with_db(&db,|c|sync::status(c,&role))?;
+    status.server=Some(server.lock().map_err(|e|e.to_string())?.status());
+    Ok(status)
+}
 #[tauri::command] fn negative_stock_list(db:tauri::State<'_,Database>)->Result<Vec<sync::NegativeStock>,String>{with_db(&db,sync::negative_stock)}
 #[tauri::command] fn confirm_cross_warehouse(db:tauri::State<'_,Database>,global_id:String)->Result<(),String>{with_db(&db,|c|sync::confirm_warehouse(c,&global_id))}
 #[tauri::command] fn sync_now_command(db:tauri::State<'_,Database>,server_addr:String)->Result<sync::SyncStatus,String>{let addr:std::net::SocketAddr=server_addr.trim().parse().map_err(|_|"Địa chỉ máy chủ không hợp lệ; hãy nhập dạng IP:cổng trên mạng Tailscale.".to_string())?;with_db_mut(&db,|c|sync::sync_now(c,addr).map_err(rusqlite::Error::InvalidParameterName))}
-#[tauri::command] fn start_sync_server(app:tauri::AppHandle,server_addr:String)->Result<String,String>{let addr:std::net::SocketAddr=server_addr.trim().parse().map_err(|_|"Địa chỉ máy chủ không hợp lệ; hãy nhập dạng IP:cổng trên mạng Tailscale.".to_string())?;let dir=app.path().app_data_dir().map_err(|e|e.to_string())?;let path=database_path(dir)?;let bound=sync::start_server(addr,path).map_err(|e|format!("Không mở được máy chủ đồng bộ: {e}"))?;Ok(bound.to_string())}
+#[tauri::command]
+fn start_sync_server(app:tauri::AppHandle,db:tauri::State<'_,Database>,server:tauri::State<'_,Mutex<sync_server::ServerRuntime>>,server_addr:String)->Result<String,String>{
+    let path=database_path(app.path().app_data_dir().map_err(|e|e.to_string())?)?;
+    let db=db.0.lock().map_err(|e|e.to_string())?;
+    server.lock().map_err(|e|e.to_string())?.start(&db,path,&server_addr)
+}
 #[tauri::command] fn create_pairing_code(db:tauri::State<'_,Database>)->Result<String,String>{with_db(&db,|c|sync::create_pairing_code(c,sync::unix_now()))}
 #[tauri::command] fn pair_device(db:tauri::State<'_,Database>,code:String,device_id:String,user_name:String,user_role:String)->Result<String,String>{with_db(&db,|c|sync::pair_device(c,&code,&device_id,&user_name,&user_role,sync::unix_now()))}
 #[tauri::command] fn store_sync_pairing(db:tauri::State<'_,Database>,token:String,user_name:String,user_role:String)->Result<(),String>{with_db(&db,|c|sync::store_paired_device(c,&token,&user_name,&user_role))}
@@ -165,7 +184,8 @@ pub fn run() {
         .setup(|app| {
             let app_data_dir = app.path().app_data_dir()?;
             let path = database_path(app_data_dir).map_err(std::io::Error::other)?;
-            let db = open_database(path).map_err(std::io::Error::other)?;
+            let db = open_database(path.clone()).map_err(std::io::Error::other)?;
+            app.manage(Mutex::new(setup_sync_server(&db, path)));
             app.manage(Database(Mutex::new(db)));
             backup::spawn_scheduler(app.handle().clone());
             Ok(())

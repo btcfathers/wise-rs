@@ -20,7 +20,7 @@ function ui(syncStatus, syncError, onCommand) {
   };
   const context = vm.createContext({ document, localStorage: { getItem() { return null; }, setItem() {} },
     window: { __TAURI__: { core: { async invoke(command, args) {
-      if (onCommand && ["resolve_sync_conflict", "mark_sync_refund_paid"].includes(command)) return onCommand(command, args);
+      if (onCommand && ["resolve_sync_conflict", "mark_sync_refund_paid", "start_sync_server"].includes(command)) return onCommand(command, args);
       if (command === 'sync_now_command' && syncError) throw new Error(syncError);
       if (command === 'sync_status' || command === 'sync_now_command') return syncStatus;
       if (command === 'negative_stock_list') return [];
@@ -34,6 +34,38 @@ function ui(syncStatus, syncError, onCommand) {
 const conflict = { role: 'client', pending: 0, conflicts: 1, last_success_at: 100, stock_snapshot_at: 100,
   rejected_documents: [{ global_id: 'fake-id', printed_number: 'BH-FAKE-1', document_type: 'sale', document_time: 12,
     reason: 'Kỳ <fake> đã khóa; cần đối soát.' }] };
+
+test('server listener status and saved address appear without browser storage', async () => {
+  const state={...conflict,role:'server',server:{configured_addr:'127.0.0.1:12345',listening_addr:'127.0.0.1:12345',error:null}};
+  const {context,get}=ui(state);
+  await vm.runInContext('refreshSync("server")',context);
+  assert.equal(get('#sync-server-addr').value,state.server.configured_addr);
+  assert.match(get('#sync-server-status').textContent,/đang nghe tại/);
+  state.server.listening_addr=null;
+  state.server.error='Không tự mở được máy chủ đồng bộ. Vẫn dùng offline được.';
+  await vm.runInContext('refreshSync("server")',context);
+  assert.match(get('#sync-server-status').textContent,/Không tự mở/);
+  assert.match(get('#sync-server-status').textContent,/offline/);
+});
+
+test('manual server open refreshes durable listener status and keeps retry available', async () => {
+  const state={...conflict,role:'server',server:{configured_addr:'127.0.0.1:12345',listening_addr:null,error:'Không tự mở được; offline.'}};
+  let fail=true;
+  const {context,get}=ui(state,null,(command,args)=>{
+    assert.equal(command,'start_sync_server');assert.equal(args.serverAddr,'127.0.0.1:12345');
+    if(fail)throw Error('Cổng bận giả');
+    state.server.listening_addr=args.serverAddr;state.server.error=null;return args.serverAddr;
+  });
+  await vm.runInContext('refreshSync("server")',context);
+  await get('#sync-serve').listeners.click();
+  assert.match(get('#catalog-status').textContent,/Cổng bận giả/);
+  assert.match(get('#sync-server-status').textContent,/Không tự mở/);
+  fail=false;
+  await get('#sync-serve').listeners.click();
+  assert.match(get('#catalog-status').textContent,/Cấu hình đã lưu/);
+  assert.match(get('#sync-server-status').textContent,/đang nghe tại/);
+  assert.doesNotMatch(get('#sync-server-status').textContent,/Không tự mở/);
+});
 
 test('sync displays a rejected printed number and escaped reconciliation reason', async () => {
   const { context, get } = ui(conflict);

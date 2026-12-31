@@ -2,6 +2,7 @@
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use crate::{catalog, cost::{self, EventKind, LedgerEntry}};
+use crate::purchasing::read_stock_ledger as read_ledger;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Customer { pub id:i64, pub code:String, pub name:String, pub kind:String, pub receivable:i64 }
@@ -35,7 +36,6 @@ pub fn customers(db:&Connection)->rusqlite::Result<Vec<Customer>>{let mut s=db.p
 pub fn set_prices(db:&Connection,product:i64,retail:i64,trade:i64,project:i64)->rusqlite::Result<()> {crate::governance::require_director(db)?;if [retail,trade,project].iter().any(|v|*v<0){return Err(rusqlite::Error::InvalidParameterName("Giá phải là số nguyên đồng không âm.".into()))}db.execute("INSERT INTO product_prices(product_id,retail,trade,project) VALUES(?1,?2,?3,?4) ON CONFLICT(product_id) DO UPDATE SET retail=excluded.retail,trade=excluded.trade,project=excluded.project",params![product,retail,trade,project])?;crate::governance::audit(db,"edit_price","product",&product.to_string(),"{}")?;Ok(())}
 pub fn prices(db:&Connection)->rusqlite::Result<Vec<TierPrice>>{let mut s=db.prepare("SELECT product_id,retail,trade,project FROM product_prices ORDER BY product_id")?;let rows=s.query_map([],|r|Ok(TierPrice{product_id:r.get(0)?,retail:r.get(1)?,trade:r.get(2)?,project:r.get(3)?}))?.collect();rows}
 fn round_ratio(n:i128,d:i128)->rusqlite::Result<i64>{if d<=0{return Err(rusqlite::Error::InvalidParameterName("Mẫu số không hợp lệ.".into()))}i64::try_from((n+d/2)/d).map_err(|_|rusqlite::Error::IntegralValueOutOfRange(0,i64::MAX))}
-fn read_ledger(db:&Connection)->rusqlite::Result<Vec<LedgerEntry>>{let mut s=db.prepare("SELECT id,document_time,document_id,warehouse_id,product_id,quantity_delta,value_delta,kind FROM stock_entries ORDER BY document_time,document_id,id")?;let rows=s.query_map([],|r|{let q:i64=r.get(5)?;let kind:String=r.get(7)?;let ev=match kind.as_str(){"sale"=>EventKind::Sale{quantity:q.checked_neg().ok_or(rusqlite::Error::IntegralValueOutOfRange(5,q))?},_=>EventKind::PurchaseAdjustment{quantity:q,value:r.get(6)?}};Ok(LedgerEntry{entry_id:format!("{:020}",r.get::<_,i64>(0)?),document_time:r.get(1)?,document_id:r.get(2)?,warehouse:r.get::<_,i64>(3)?.to_string(),product:r.get::<_,i64>(4)?.to_string(),kind:ev})})?.collect();rows}
 fn tier_column(tier:&str)->rusqlite::Result<&'static str>{match tier{"retail"=>Ok("retail"),"trade"=>Ok("trade"),"project"=>Ok("project"),_=>Err(rusqlite::Error::InvalidParameterName("Bậc giá không hợp lệ.".into()))}}
 pub(crate) fn create_sale_tx(tx:&Transaction<'_>,customer_id:i64,tier:&str,time:i64,discount:i64,paid:i64,lines:Vec<SaleInputLine>)->rusqlite::Result<i64>{
     create_sale_tx_with_global_id(tx,customer_id,tier,time,discount,paid,lines,None)

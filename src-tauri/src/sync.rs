@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 pub const PROTOCOL_VERSION: i64 = 1;
 pub const MIN_SUPPORTED_PROTOCOL_VERSION: i64 = PROTOCOL_VERSION - 1;
 
+#[cfg(test)]
+#[path = "sync_item4supp_tests.rs"]
+mod item4supp_tests;
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Envelope {
     pub protocol_version: i64,
@@ -195,36 +199,41 @@ fn db(device:&str)->(Connection,i64,i64,i64){let mut d=Connection::open_in_memor
 // ---- Task 6 completion: server cost replay, client sync_now, server loop ----
 
 /// Replay the whole stock ledger in (document_time, document_id) order and
-/// refresh balances plus per-line cost adjustments for synced sales, so final
+/// refresh balances plus per-line sale and traceable return cost adjustments, so
 /// cost figures do not depend on the order offline documents arrived.
+/// Local sale ledger identities are also published to keep their linked return
+/// adjustments consistent with profit and stock reports.
 /// The append-only ledger itself is never edited.
 pub fn recompute_cost_adjustments(db: &Connection) -> rusqlite::Result<()> {
-    let mut s = db.prepare("SELECT id,document_time,document_id,warehouse_id,product_id,quantity_delta,value_delta,kind FROM stock_entries ORDER BY document_time,document_id,id")?;
-    let rows = s.query_map([], |r| Ok((r.get::<_,i64>(0)?, r.get::<_,i64>(1)?, r.get::<_,String>(2)?, r.get::<_,i64>(3)?, r.get::<_,i64>(4)?, r.get::<_,i64>(5)?, r.get::<_,i64>(6)?, r.get::<_,String>(7)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    drop(s);
-    let entries: Vec<crate::cost::LedgerEntry> = rows.iter().map(|(id,time,doc,wh,pr,q,v,kind)| {
-        let ev = if kind == "sale" { crate::cost::EventKind::Sale { quantity: -q } } else { crate::cost::EventKind::PurchaseAdjustment { quantity: *q, value: *v } };
-        crate::cost::LedgerEntry { document_time: *time, document_id: doc.clone(), entry_id: format!("{id:020}"), warehouse: wh.to_string(), product: pr.to_string(), kind: ev }
-    }).collect();
-    let replay = crate::cost::replay_ledger(&entries).map_err(|e| rusqlite::Error::InvalidParameterName(format!("Không thể phát lại sổ kho để tính lại giá vốn: {e:?}")))?;
-    // Publish balances and cost adjustments together; any error rolls both back.
+    // Read and publish from one database snapshot; any error rolls everything back.
     let tx = db.unchecked_transaction()?;
+    let entries = crate::purchasing::read_stock_ledger(&tx)?;
+    let replay = crate::cost::replay_ledger(&entries).map_err(|e| rusqlite::Error::InvalidParameterName(format!("Không thể phát lại sổ kho để tính lại giá vốn: {e:?}")))?;
     tx.execute("DELETE FROM stock_balances", [])?;
     for ((wh, pr), b) in &replay.balances {
         tx.execute("INSERT INTO stock_balances(product_id,warehouse_id,quantity,value) VALUES(?1,?2,?3,?4)", params![pr.parse::<i64>().map_err(|_| rusqlite::Error::InvalidQuery)?, wh.parse::<i64>().map_err(|_| rusqlite::Error::InvalidQuery)?, b.quantity, b.value])?;
     }
-    // Map each sale ledger entry back to its synced document line, in entry order.
-    let applied: std::collections::HashMap<&str, i64> = replay.applied.iter().map(|a| (a.entry_id.as_str(), -a.value_delta)).collect();
-    let mut line_index: std::collections::HashMap<&str, i64> = std::collections::HashMap::new();
-    for (id, _time, doc, _wh, _pr, _q, _v, kind) in &rows {
-        if kind != "sale" { continue; }
-        let idx = line_index.entry(doc.as_str()).or_insert(0);
-        let cost = applied.get(format!("{id:020}").as_str()).copied().unwrap_or(0);
-        let synced: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sync_processed WHERE global_id=?1)", [doc], |r| r.get(0))?;
-        if synced {
-            tx.execute("INSERT INTO sync_cost_adjustments(global_id,line_index,cost_value) VALUES(?1,?2,?3) ON CONFLICT(global_id,line_index) DO UPDATE SET cost_value=excluded.cost_value", params![doc, *idx, cost.max(0)])?;
-        }
-        *idx += 1;
+    let applied: std::collections::HashMap<&str, i64> = replay.applied.iter().map(|a| (a.entry_id.as_str(), a.value_delta)).collect();
+    let mut sale_ordinals: std::collections::HashMap<&str, i64> = std::collections::HashMap::new();
+    for entry in &entries {
+        let value = applied[entry.entry_id.as_str()];
+        let (idx, cost) = match &entry.kind {
+            crate::cost::EventKind::Sale { .. } => {
+                let idx = sale_ordinals.entry(&entry.document_id).or_default();
+                let current = *idx;
+                *idx += 1;
+                (current, (-value).max(0))
+            }
+            crate::cost::EventKind::TraceableReturn { .. } => {
+                // Count every return row, including untraceable lines, before
+                // selecting an adjustment ordinal within this document.
+                let id = entry.entry_id.parse::<i64>().map_err(|_| rusqlite::Error::InvalidQuery)?;
+                let idx = tx.query_row("SELECT COUNT(*) FROM stock_entries WHERE document_id=?1 AND kind='return' AND id<?2", params![entry.document_id, id], |r| r.get::<_, i64>(0))?;
+                (idx, value)
+            }
+            _ => continue,
+        };
+        tx.execute("INSERT INTO sync_cost_adjustments(global_id,line_index,cost_value) VALUES(?1,?2,?3) ON CONFLICT(global_id,line_index) DO UPDATE SET cost_value=excluded.cost_value", params![entry.document_id, idx, cost])?;
     }
     tx.commit()
 }

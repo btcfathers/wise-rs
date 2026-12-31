@@ -114,6 +114,9 @@ pub enum EventKind {
     Sale { quantity: MilliQty },
     /// `original_sale_total_cost` is the total dong value to restore for this returned quantity.
     Return { quantity: MilliQty, original_sale_total_cost: Option<Dong>, damaged: bool },
+    /// Restore a proportional share of the original sale's replayed cost.
+    /// The caller has already selected the receiving (possibly damaged) warehouse.
+    TraceableReturn { quantity: MilliQty, original_sale_entry_id: String, original_quantity: MilliQty, fallback_value: Dong },
     /// Caller supplies the currently in-stock and already-sold quantities for
     /// this purchase lot; the amount is split proportionally and exactly.
     LateFreight { in_stock_quantity: MilliQty, sold_quantity: MilliQty, amount: Dong },
@@ -159,6 +162,8 @@ pub fn replay_ledger(entries: &[LedgerEntry]) -> Result<ReplayResult, CostError>
     // quantity reaches zero (including a zero balance with value residue).
     let mut latest_cost: HashMap<(String,String), (Dong, MilliQty)> = HashMap::new();
     let mut applied = Vec::new();
+    let mut sale_costs: HashMap<String, Dong> = HashMap::new();
+    let mut returned: HashMap<String, (MilliQty, Dong)> = HashMap::new();
     for e in ordered {
         let key = (e.warehouse.clone(), e.product.clone());
         let b = balances.entry(key.clone()).or_default();
@@ -185,6 +190,25 @@ pub fn replay_ledger(entries: &[LedgerEntry]) -> Result<ReplayResult, CostError>
                 let short = quantity - take;
                 let short_cost = if short == 0 { 0 } else { let (v,q)=latest_cost.get(&key).ok_or(CostError::NoCostHistory)?; round_ratio(*v as i128 * short as i128, *q as i128) as Dong };
                 qd = -quantity; vd = -value_take - short_cost;
+                sale_costs.insert(e.entry_id.clone(), vd.checked_neg().ok_or(CostError::Overflow)?);
+                b.quantity = b.quantity.checked_add(qd).ok_or(CostError::Overflow)?;
+                b.value = b.value.checked_add(vd).ok_or(CostError::Overflow)?;
+                if b.quantity > 0 { latest_cost.insert(key.clone(), (b.value, b.quantity)); }
+            }
+            EventKind::TraceableReturn { quantity, original_sale_entry_id, original_quantity, fallback_value } => {
+                if quantity <= 0 || original_quantity <= 0 || fallback_value < 0 { return Err(CostError::InvalidQuantity); }
+                let (returned_quantity, returned_value) = returned.entry(original_sale_entry_id.clone()).or_default();
+                let cumulative_quantity = returned_quantity.checked_add(quantity).ok_or(CostError::Overflow)?;
+                if cumulative_quantity > original_quantity { return Err(CostError::InvalidQuantity); }
+                vd = if let Some(sale_cost) = sale_costs.get(&original_sale_entry_id) {
+                    // Allocate the cumulative share, then subtract earlier parts.
+                    // At full quantity the target is exactly the sale cost.
+                    let cumulative_value = i64::try_from(round_ratio(*sale_cost as i128 * cumulative_quantity as i128, original_quantity as i128)).map_err(|_| CostError::Overflow)?;
+                    cumulative_value.checked_sub(*returned_value).ok_or(CostError::Overflow)?
+                } else { fallback_value };
+                *returned_quantity = cumulative_quantity;
+                *returned_value = returned_value.checked_add(vd).ok_or(CostError::Overflow)?;
+                qd = quantity;
                 b.quantity = b.quantity.checked_add(qd).ok_or(CostError::Overflow)?;
                 b.value = b.value.checked_add(vd).ok_or(CostError::Overflow)?;
                 if b.quantity > 0 { latest_cost.insert(key.clone(), (b.value, b.quantity)); }
@@ -227,6 +251,33 @@ fn round_ratio(numerator: i128, denominator: i128) -> i128 {
 mod tests {
     use super::*;
     fn ev(time:i64, doc:&str, id:&str, wh:&str, kind:EventKind)->LedgerEntry { LedgerEntry { document_time:time, document_id:doc.into(), entry_id:id.into(), warehouse:wh.into(), product:"P".into(), kind } }
+
+    #[test]
+    fn traceable_return_before_original_sale_uses_recorded_fallback_deterministically() {
+        let mut entries=vec![
+            ev(1,"p","p","W",EventKind::Purchase{quantity:10_000,value:1_000_000}),
+            ev(2,"r","r","W",EventKind::TraceableReturn{quantity:1_000,original_sale_entry_id:"s".into(),original_quantity:1_000,fallback_value:75_000}),
+            ev(3,"s","s","W",EventKind::Sale{quantity:1_000}),
+        ];
+        let replay=replay_ledger(&entries).unwrap();
+        assert_eq!(replay.applied[1].value_delta,75_000);
+        entries.reverse();
+        assert_eq!(replay_ledger(&entries).unwrap(),replay);
+    }
+
+    #[test]
+    fn traceable_return_cumulative_rounding_restores_every_dong() {
+        let mut entries=vec![
+            ev(1,"p","p","W",EventKind::Purchase{quantity:3_000,value:100}),
+            ev(2,"s","s","W",EventKind::Sale{quantity:3_000}),
+        ];
+        for i in 0..3 {
+            entries.push(ev(3+i,"r",&format!("r{i}"),"W",EventKind::TraceableReturn{quantity:1_000,original_sale_entry_id:"s".into(),original_quantity:3_000,fallback_value:1}));
+        }
+        let replay=replay_ledger(&entries).unwrap();
+        assert_eq!(replay.applied[2..].iter().map(|e|e.value_delta).collect::<Vec<_>>(),vec![33,34,33]);
+        assert_eq!(replay.balances[&("W".into(),"P".into())],Balance{quantity:3_000,value:100});
+    }
 
     #[test] fn weighted_average_is_total_value_based() {
         let r = replay_ledger(&[ev(1,"a","1","W",EventKind::Purchase{quantity:10_000,value:1_000_000}), ev(2,"b","2","W",EventKind::Purchase{quantity:20_000,value:2_600_000})]).unwrap();

@@ -4,14 +4,16 @@ use serde::Serialize;
 
 use crate::ledgers;
 
-// Assign sale ordinals over the complete document before applying report filters.
-// Replay costs replace provisional values; all other immutable ledger rows,
+// Assign line ordinals over the complete document before applying report filters.
+// Replay costs replace provisional sale and return values; all other ledger rows,
 // including cancellation reversals, retain their recorded values.
 const EFFECTIVE_STOCK_ENTRIES: &str = "
-    SELECT se.*,COALESCE(-a.cost_value,se.value_delta) AS effective_value_delta
+    SELECT se.*,CASE WHEN se.kind='sale' THEN COALESCE(-a.cost_value,se.value_delta)
+                     WHEN se.kind='return' THEN COALESCE(a.cost_value,se.value_delta)
+                     ELSE se.value_delta END AS effective_value_delta
     FROM (SELECT *,ROW_NUMBER() OVER (PARTITION BY document_id,kind ORDER BY id)-1 AS line_index
           FROM stock_entries) se
-    LEFT JOIN sync_cost_adjustments a ON se.kind='sale'
+    LEFT JOIN sync_cost_adjustments a ON se.kind IN ('sale','return')
       AND a.global_id=se.document_id AND a.line_index=se.line_index";
 
 #[derive(Clone, Debug, Serialize, PartialEq)]

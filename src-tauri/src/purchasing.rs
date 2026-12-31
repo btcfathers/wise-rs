@@ -125,9 +125,57 @@ pub fn purchases(db:&Connection)->rusqlite::Result<Vec<Purchase>> { let mut s=db
 
 pub fn balance(db:&Connection,product_id:i64,warehouse_id:i64)->rusqlite::Result<(i64,i64)> { db.query_row("SELECT quantity,value FROM stock_balances WHERE product_id=?1 AND warehouse_id=?2",params![product_id,warehouse_id],|r|Ok((r.get(0)?,r.get(1)?))).optional().map(|v|v.unwrap_or((0,0))) }
 
+/// Read the immutable stock ledger once for every replay path. Document line
+/// ordinals, rather than product IDs, link returns to repeated sale lines too.
+pub(crate) fn read_stock_ledger(db:&Connection)->rusqlite::Result<Vec<LedgerEntry>> {
+    let mut s=db.prepare("SELECT id,document_time,document_id,warehouse_id,product_id,quantity_delta,value_delta,kind FROM stock_entries ORDER BY id")?;
+    let rows=s.query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?,r.get::<_,i64>(3)?,r.get::<_,i64>(4)?,r.get::<_,i64>(5)?,r.get::<_,i64>(6)?,r.get::<_,String>(7)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(s);
+    let mut entries=Vec::with_capacity(rows.len());
+    let mut sales=std::collections::HashMap::<String,Vec<usize>>::new();
+    let mut returns=std::collections::HashMap::<String,Vec<usize>>::new();
+    for (id,time,doc,wh,product,q,value,kind) in rows {
+        let event=if kind=="sale" {
+            sales.entry(doc.clone()).or_default().push(entries.len());
+            EventKind::Sale{quantity:q.checked_neg().ok_or(rusqlite::Error::IntegralValueOutOfRange(5,q))?}
+        } else {
+            if kind=="return" { returns.entry(doc.clone()).or_default().push(entries.len()); }
+            EventKind::PurchaseAdjustment{quantity:q,value}
+        };
+        entries.push(LedgerEntry{entry_id:format!("{id:020}"),document_time:time,document_id:doc,warehouse:wh.to_string(),product:product.to_string(),kind:event});
+    }
+    // Purchasing-only databases do not have the later sales/return schema.
+    let has_linkage:bool=db.query_row("SELECT COUNT(*)=4 FROM sqlite_master WHERE type='table' AND name IN ('returns','return_lines','sales','sale_lines')",[],|r|r.get(0))?;
+    if returns.is_empty() || !has_linkage { return Ok(entries); }
+    let has_sync:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_local_documents')",[],|r|r.get(0))?;
+    let sync_id=if has_sync { "d.global_id" } else { "NULL" };
+    let sync_join=if has_sync { "LEFT JOIN sync_local_documents d ON d.local_type='sale' AND d.local_id=sl.sale_id" } else { "" };
+    let mut stmt=db.prepare(&format!("SELECT r.global_id,sl.sale_id,sl.base_quantity,
+        (SELECT COUNT(*) FROM sale_lines prior WHERE prior.sale_id=sl.sale_id AND prior.id<sl.id),{sync_id}
+        FROM return_lines rl JOIN returns r ON r.id=rl.return_id
+        LEFT JOIN sale_lines sl ON sl.id=rl.original_sale_line_id {sync_join} ORDER BY rl.id"))?;
+    let links=stmt.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<i64>>(1)?,r.get::<_,Option<i64>>(2)?,r.get::<_,usize>(3)?,r.get::<_,Option<String>>(4)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut ordinals=std::collections::HashMap::<String,usize>::new();
+    for (doc,sale_id,original_quantity,sale_ordinal,global) in links {
+        let ordinal=ordinals.entry(doc.clone()).or_default();
+        let return_index=returns.get(&doc).and_then(|indices|indices.get(*ordinal)).copied();
+        *ordinal+=1;
+        let (Some(return_index),Some(sale_id),Some(original_quantity))=(return_index,sale_id,original_quantity) else { continue };
+        let local_doc=format!("sale:{sale_id}");
+        let sale_index=global.as_ref().and_then(|g|sales.get(g)).or_else(||sales.get(&local_doc))
+            .and_then(|indices|indices.get(sale_ordinal)).copied();
+        let Some(sale_index)=sale_index else { continue };
+        if original_quantity<=0 { continue; }
+        let original_sale_entry_id=entries[sale_index].entry_id.clone();
+        if let EventKind::PurchaseAdjustment{quantity,value}=entries[return_index].kind {
+            entries[return_index].kind=EventKind::TraceableReturn{quantity,original_sale_entry_id,original_quantity,fallback_value:value};
+        }
+    }
+    Ok(entries)
+}
+
 pub(crate) fn rebuild_balances(db:&Connection)->rusqlite::Result<()> {
-    let mut s=db.prepare("SELECT id,document_time,document_id,warehouse_id,product_id,quantity_delta,value_delta,kind FROM stock_entries ORDER BY document_time,document_id,id")?;
-    let entries=s.query_map([],|r|{let quantity:i64=r.get(5)?;let kind:String=r.get(7)?;let event=if kind=="sale"{EventKind::Sale{quantity:quantity.checked_neg().ok_or(rusqlite::Error::IntegralValueOutOfRange(5,quantity))?}}else{EventKind::PurchaseAdjustment{quantity,value:r.get(6)?}};Ok(LedgerEntry{entry_id:format!("{:020}",r.get::<_,i64>(0)?),document_time:r.get(1)?,document_id:r.get(2)?,warehouse:r.get::<_,i64>(3)?.to_string(),product:r.get::<_,i64>(4)?.to_string(),kind:event})})?.collect::<rusqlite::Result<Vec<_>>>()?; drop(s);
+    let entries=read_stock_ledger(db)?;
     let replay=cost::replay_ledger(&entries).map_err(|e|rusqlite::Error::InvalidParameterName(format!("Không thể phát lại sổ kho: {e:?}")))?;
     db.execute("DELETE FROM stock_balances",[])?;
     for ((warehouse,product),b) in replay.balances { db.execute("INSERT INTO stock_balances(product_id,warehouse_id,quantity,value) VALUES(?1,?2,?3,?4)",params![product.parse::<i64>().map_err(|_|rusqlite::Error::InvalidQuery)?,warehouse.parse::<i64>().map_err(|_|rusqlite::Error::InvalidQuery)?,b.quantity,b.value])?; }

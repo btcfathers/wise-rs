@@ -247,8 +247,9 @@ fn item5_pull_pages_are_bounded_consistent_and_device_scoped() {
     sales::save_customer(&server,None,"AFTER-SNAPSHOT","Khách sau","retail").unwrap();
     req.snapshot_id=Some(first.snapshot_id);req.offset=first.next_offset.unwrap();let mut total=first.rows.len();
     loop {let page=apply_pull(&server,&req,11).unwrap();assert!(page.rows.iter().all(|r|r["data"]["code"]!="AFTER-SNAPSHOT"));assert!(serde_json::to_vec(&page).unwrap().len()<=PULL_MAX_BYTES);total+=page.rows.len();if let Some(n)=page.next_offset{req.offset=n}else{break}}
-    assert_eq!(total,233); // stock + own confirmation + 231 customers
+    assert_eq!(total,234); // stock + own confirmation + 231 customers + 1 supplier
     let brows=pull_direct(&server,&mut b,"B",&tb);assert!(!brows.iter().any(|r|r["kind"]=="confirmation"));
+    assert_eq!(brows.iter().filter(|r|r["kind"]=="supplier").count(),1);
     let arows=pull_direct(&server,&mut a,"A",&ta);assert!(arows.iter().any(|r|r["kind"]=="confirmation"&&r["data"][0]==doc.global_id));
     req.user_name="Someone else".into();assert!(apply_pull(&server,&req,12).unwrap_err().to_string().contains("ghép nối"));
     req.user_name="Local director".into();revoke_device(&server,"A").unwrap();assert!(apply_pull(&server,&req,12).is_err());

@@ -321,6 +321,41 @@ business data, credentials or server addresses may ever be committed.
 - Payment and expense documents use the task 6 global ID and outbox. The server accepts the same document only once; a repeated push returns an idempotent acknowledgement without adding another ledger row.
 - Cancelling a customer receipt, supplier payment, or expense creates a separate globally unique cancellation document with its own outbox entry. The server applies at most one append-only reversal for the original document; repeated cancellation pushes return an idempotent acknowledgement. A cancellation received before its original is retained safely and applied once when the original arrives, with an explicit accepted/deferred acknowledgement.
 
+### 4.4 Item 5 supplier reconciliation completion (2026-12-31)
+
+- Bounded pull pages carry supplier purchase-linked payable and pending refund
+  receivable by business code, including a completeness marker. Clients reject
+  an incomplete/older snapshot with an update message and retain the previous
+  snapshot and timestamps. Opening imports and opening-debt payments remain
+  local as specified in §3.1; they are excluded from the shared payable.
+- Local pending/sent/failed purchase and supplier-payment documents keep their
+  exact integer-dong deltas over the last shared balance. A supplier payment
+  held as a server conflict contributes no second deduction. Its original local
+  document, printed number, payload and append-only ledger remain intact.
+  Upgrade reconstructs missing derived supplier deltas from immutable local
+  document amounts and original mappings, without rewriting history.
+- Two offline payments of 60,000 against 100,000 leave 40,000 posted debt after
+  the first payment. The second 60,000 is retained as a visible conflict, with
+  original printed identity, 40,000 owed and 20,000 excess; receiving this
+  evidence does not post the payment. A director on the server may apply at
+  most the current remaining debt and designate the rest for refund, or choose
+  to refund the entire held payment. Choice and actual receipt are distinct:
+  every positive supplier refund remains pending with no receipt time until
+  the director explicitly confirms receipt of the money. That confirmation
+  records its time and audit once. Both choice and receipt dates must be open.
+  Existing customer refund-full behavior is outside this supplier-only item.
+- All clients receive supplier payable and remaining refund receivable totals.
+  Detailed conflict/refund evidence returns only to the originating device;
+  the server retains all evidence. The UI exposes the held/posted amounts,
+  refund awaiting receipt versus received, and server reconciliation actions.
+- Receiving a document and its durable replay-required marker is one
+  transaction. Replay clears that marker only when all derived costs/balances
+  commit. Push errors never acknowledge completion; pull also requires pending
+  replay to succeed before publishing a complete snapshot. Retry recognizes
+  previously received documents and never duplicates a ledger entry. The UI
+  never displays unconditional sync completion with pending documents or
+  unresolved conflicts. Local provisional documents are preserved on errors.
+
 ## 5. Documents and printing
 
 - Purchase, sale, transfer, return, stocktake and expense documents.

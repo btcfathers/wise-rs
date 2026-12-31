@@ -1,0 +1,90 @@
+TAP version 13
+# Subtest: sync displays a rejected printed number and escaped reconciliation reason
+ok 1 - sync displays a rejected printed number and escaped reconciliation reason
+  ---
+  duration_ms: 8.586166
+  type: 'test'
+  ...
+# Subtest: sync with rejected documents reports reconciliation instead of unconditional success
+ok 2 - sync with rejected documents reports reconciliation instead of unconditional success
+  ---
+  duration_ms: 0.42275
+  type: 'test'
+  ...
+# Subtest: a failed pull still refreshes the rejection saved by the preceding push
+ok 3 - a failed pull still refreshes the rejection saved by the preceding push
+  ---
+  duration_ms: 0.404125
+  type: 'test'
+  ...
+# Subtest: supplier payment conflict shows printable evidence, held amount and excess
+not ok 4 - supplier payment conflict shows printable evidence, held amount and excess
+  ---
+  duration_ms: 0.787042
+  type: 'test'
+  location: '/Users/thiengbp/Projects/wise-rs-new/ui/sync.test.cjs:70:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    The input did not match the regular expression /BH-FAKE-B-1/. Input:
+
+    ''
+
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected:
+  actual: ''
+  operator: 'match'
+  stack: |-
+    TestContext.<anonymous> (/Users/thiengbp/Projects/wise-rs-new/ui/sync.test.cjs:73:10)
+    async Test.run (node:internal/test_runner/test:1054:7)
+    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)
+  ...
+# Subtest: supplier refund plan remains receivable until receipt is confirmed
+not ok 5 - supplier refund plan remains receivable until receipt is confirmed
+  ---
+  duration_ms: 0.333792
+  type: 'test'
+  location: '/Users/thiengbp/Projects/wise-rs-new/ui/sync.test.cjs:78:1'
+  failureType: 'testCodeFailure'
+  error: 'supplier balances exist in actual HTML'
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: true
+  actual: ~
+  operator: '=='
+  stack: |-
+    TestContext.<anonymous> (/Users/thiengbp/Projects/wise-rs-new/ui/sync.test.cjs:82:10)
+    async Test.run (node:internal/test_runner/test:1054:7)
+    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)
+  ...
+# Subtest: pending documents never produce an unconditional completed sync message
+not ok 6 - pending documents never produce an unconditional completed sync message
+  ---
+  duration_ms: 0.378333
+  type: 'test'
+  location: '/Users/thiengbp/Projects/wise-rs-new/ui/sync.test.cjs:91:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    The input was expected to not match the regular expression /Đã đồng bộ với máy chủ/. Input:
+
+    'Đã đồng bộ với máy chủ.'
+
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected:
+  actual: 'Đã đồng bộ với máy chủ.'
+  operator: 'doesNotMatch'
+  stack: |-
+    TestContext.<anonymous> (/Users/thiengbp/Projects/wise-rs-new/ui/sync.test.cjs:93:51)
+    async Test.run (node:internal/test_runner/test:1054:7)
+    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)
+  ...
+1..6
+# tests 6
+# suites 0
+# pass 3
+# fail 3
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 40.995542

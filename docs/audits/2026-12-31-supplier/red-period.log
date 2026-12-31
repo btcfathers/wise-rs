@@ -1,0 +1,22 @@
+   Compiling wise v0.1.0 (/Users/thiengbp/Projects/wise-rs-new/src-tauri)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.49s
+     Running unittests src/lib.rs (target/debug/build/wise/2e301397aa362cff/out/wise_lib-2e301397aa362cff)
+
+running 1 test
+test sync::supplier_sync_tests::supplier_sync_refund_choice_and_receipt_respect_closed_periods ... FAILED
+
+failures:
+
+---- sync::supplier_sync_tests::supplier_sync_refund_choice_and_receipt_respect_closed_periods stdout ----
+
+thread 'sync::supplier_sync_tests::supplier_sync_refund_choice_and_receipt_respect_closed_periods' (3424820) panicked at src-tauri/src/supplier_sync_tests.rs:154:24:
+called `Result::unwrap_err()` on an `Ok` value: ()
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sync::supplier_sync_tests::supplier_sync_refund_choice_and_receipt_respect_closed_periods
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 168 filtered out; finished in 0.08s
+
+error: test failed, to rerun pass `--lib`

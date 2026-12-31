@@ -61,7 +61,7 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
     migrate_item5(db)
 }
 
-fn next_identity(tx:&Transaction<'_>,_time:i64)->rusqlite::Result<(String,String,String)> {
+pub(crate) fn next_identity(tx:&Transaction<'_>,_time:i64)->rusqlite::Result<(String,String,String)> {
     let device:String=tx.query_row("SELECT value FROM sync_state WHERE key='device_id'",[],|r|r.get(0))?;
     let seq:i64=tx.query_row("SELECT CAST(COALESCE((SELECT value FROM sync_state WHERE key='local_sequence'),'0') AS INTEGER)+1",[],|r|r.get(0))?;
     tx.execute("INSERT INTO sync_state(key,value) VALUES('local_sequence',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[seq.to_string()])?;

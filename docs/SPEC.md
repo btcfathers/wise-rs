@@ -143,11 +143,42 @@ business data, credentials or server addresses may ever be committed.
   `WALK-IN` customer. Unknown columns are rejected in v1 rather than silently
   discarded. Amounts are integer đồng and quantities are thousandths of the
   base unit.
-- Dry-run validates every row and performs no write. A real import uses the
-  same validation, inserts valid rows independently, reports invalid rows,
-  and uses a hash of the exact typed CSV as its idempotency key. Repeating the
-  same import is a no-op. Existing business-code collisions are row errors,
-  except the intentional customer-code-0 mapping to `WALK-IN`.
+- Dry-run validates every row and performs no write. A real import inserts
+  valid rows independently and reports invalid rows. Repeating the exact typed
+  CSV is a no-op (`already_imported=true`, `imported_rows=0`). For `products`,
+  `customers` and `suppliers`, idempotency remains the exact typed file hash;
+  existing business-code collisions are row errors, except the intentional
+  customer-code-0 mapping to `WALK-IN`.
+- Both debt kinds require exactly these headers in this order:
+  `source_id,code,amount,debt_date`. `source_id` is required, trimmed only at
+  the outside, case-sensitive and opaque (including leading zeros). `code`
+  must identify an existing party, checked in both dry-run and real import;
+  customer debt code `0` maps to `WALK-IN`. `amount` must be strictly positive
+  integer đồng. Multiple opening debts for one party are allowed.
+- `debt_date` is the required debt origination date (`ngày phát sinh nợ`),
+  strictly a real Gregorian date in `YYYY-MM-DD` format (years 0001-9999,
+  including leap-year validation). It is stored as `debt_time`, Unix seconds
+  at 00:00 UTC: `days_from_civil(debt_date) * 86400`, independent of local
+  time zone. Missing date/source headers and invalid or empty fields are
+  explicit errors; the old `code,amount` format is no longer accepted.
+- Debt idempotency also applies per row by `source_id`, independently scoped
+  to `customer_debts` and `supplier_debts` and enforced by a partial unique
+  index on each opening table's non-NULL `source_id`. An identical source
+  (same party, amount and origination date) in another file is skipped; a
+  different party, amount or date is a conflict (`xung đột`) naming the source.
+  Nothing overwrites the original entry. Within a file, the first valid
+  occurrence wins, later identical occurrences are skipped and conflicting
+  occurrences are row errors. Other valid rows still import. The exact-file
+  hash shortcut remains, and `import_key` is retained only for traceability.
+- `ImportReport` fields stay unchanged. For debts, `accepted_rows` counts
+  newly importable rows, `skipped_rows` counts identical duplicates, and
+  `errors` contains invalid/conflicting rows. A dry-run classifies against
+  both the current database and preceding valid file rows, writes nothing,
+  and always has `imported_rows=0`. In a real import, `imported_rows` counts
+  successful inserts; insert-time failures additionally increment
+  `skipped_rows` and appear in `errors`, without reducing `accepted_rows`.
+  The exact-file shortcut returns zero accepted/imported rows and counts all
+  file rows as skipped, preserving the existing batch behaviour.
 - Legacy stock and stock-value columns are not accepted by the import API.
   Opening stock is created only by a physical stocktake line containing
   warehouse, product, counted quantity and most-recent purchase unit cost.
@@ -161,8 +192,11 @@ business data, credentials or server addresses may ever be committed.
 - Opening customer and supplier debt is stored as append-only opening ledger
   entries, separate from sale/purchase-linked entries because those existing
   tables require a source document. Customer receivables and supplier
-  payables are positive integer đồng balances; later payment/report queries
-  include these entries.
+  payables are positive integer đồng balances. Both ledger and stocktake
+  migrations add nullable `source_id` and `debt_time` in place, preserving
+  pre-existing rows/balances and allowing repeated migration. Opening imports
+  and opening-debt payments/cancellations are local only: they have no outbox
+  or offline replication in this item. There is no payment/import UI yet.
 
 ## 4. Cost accounting (weighted average)
 
@@ -249,7 +283,31 @@ business data, credentials or server addresses may ever be committed.
 
 - Customer receipts and supplier payments are separate immutable payment documents. Each payment references exactly one original posted sale or purchase document, may be partial, and multiple payments may reference the same original. Cancelling a payment appends a reversal entry and leaves the payment and original document unchanged.
 - Net owed per sale or purchase is the sum of its customer or supplier ledger entries plus its linked payment entries. Collections and payments above that current net owed are blocked, including after an immediate payment on the sale or purchase.
+- Opening debts have separate receipt/payment documents and append-only
+  payment entries, each linked to one opening entry. A strictly positive
+  integer-dong payment may collect/pay part or all of its remaining net;
+  multiple payments are allowed, but overpayment is rejected atomically.
+  Cancellation appends the exact positive reversal, changes only the payment
+  status to cancelled and preserves the original document and history.
+  Double cancellation is an error; restored debt can be paid again. Payment
+  content cannot be changed and neither documents nor entries can be deleted.
+  Per-party balances and the customer/supplier lists include these payment
+  entries. Listing opening debts returns ID, party ID, nullable source/date,
+  original amount and remaining net. Creation respects closed periods;
+  cancellation requires a director and an open original payment period, and
+  is audited.
+- Tauri exposes list/create/cancel commands for customer and supplier opening
+  payments. Creation generates a global ID in the command transaction using
+  the existing local document identity helper. These commands do not enqueue
+  sync documents: opening imports, their payments and cancellation reversals
+  are not replicated. The sync rules below apply to sale/purchase-linked
+  payments and expenses, not these local opening-debt documents.
 - Existing sale and purchase documents do not yet carry a separate due date. Until a later task adds one, ageing uses the original document date as the due-date fallback; ageing boundaries are inclusive: 0 or fewer days is `chua_den_han`, then 1-30, 31-60, 61-90, and over 90 days.
+- Ageing also includes each opening entry's positive remaining net (original
+  amount plus all opening-payment/reversal entries), using `debt_time` with
+  the same inclusive boundaries. Legacy rows with NULL `debt_time` contribute
+  their remaining net to `chua_den_han`. This keeps opening debt and its
+  partial/cancelled payments in the same per-party balance and ageing totals.
 - Period expenses are separate append-only documents with a type, date, integer-dong amount and memo. Rent, fuel and wages are period expenses and never create stock or cost-of-goods entries. Cancelling one appends an expense reversal.
 - Profit calculation is exposed as a reusable period query/function, not a report screen in task 8. It uses posted sales revenue minus traceable customer-return value, posted cost of goods, and posted period expenses. A return without an original sale has no sale revenue to reverse.
 - Payment and expense documents use the task 6 global ID and outbox. The server accepts the same document only once; a repeated push returns an idempotent acknowledgement without adding another ledger row.
@@ -346,7 +404,11 @@ business data, credentials or server addresses may ever be committed.
   query.
 - Aggregated customer and supplier ageing calls the existing per-party
   ageing calculation and preserves its inclusive buckets and due-date
-  fallback. Reports never write or rebuild any ledger.
+  fallback, including opening debts net of payments/reversals and the legacy
+  NULL-date `chua_den_han` fallback in §4.3. The report summary is the sum of
+  those same buckets. `as_of` selects age buckets over the current remaining
+  nets, as before; it is not a historical payment cutoff. Reports never write
+  or rebuild any ledger.
 
 ## 8. Backup, restore, updates
 

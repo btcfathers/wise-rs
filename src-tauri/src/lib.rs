@@ -113,6 +113,32 @@ fn with_db_mut<T>(state: &Database, f: impl FnOnce(&mut Connection) -> rusqlite:
 #[tauri::command] fn sell_warranty_serial(db:tauri::State<'_,Database>,serial:String,sale_id:i64,customer_id:i64,sale_time:i64)->Result<(),String>{with_db(&db,|c|transfers::sell_serial(c,&serial,sale_id,customer_id,sale_time))}
 #[tauri::command] fn create_customer_payment(db:tauri::State<'_,Database>,sale_id:i64,payment_time:i64,amount:i64)->Result<i64,String>{with_db_mut(&db,|c|sync::create_customer_payment_and_enqueue(c,sale_id,payment_time,amount))}
 #[tauri::command] fn create_supplier_payment(db:tauri::State<'_,Database>,purchase_id:i64,payment_time:i64,amount:i64)->Result<i64,String>{with_db_mut(&db,|c|sync::create_supplier_payment_and_enqueue(c,purchase_id,payment_time,amount))}
+#[tauri::command]
+fn list_customer_opening_debts(db:tauri::State<'_,Database>,customer_id:i64)->Result<Vec<ledgers::OpeningDebt>,String>{with_db(&db,|c|ledgers::list_customer_opening_debts(c,customer_id))}
+#[tauri::command]
+fn list_supplier_opening_debts(db:tauri::State<'_,Database>,supplier_id:i64)->Result<Vec<ledgers::OpeningDebt>,String>{with_db(&db,|c|ledgers::list_supplier_opening_debts(c,supplier_id))}
+#[tauri::command]
+fn create_customer_opening_payment(db:tauri::State<'_,Database>,opening_entry_id:i64,payment_time:i64,amount:i64)->Result<i64,String>{
+    with_db_mut(&db,|c|{
+        let tx=c.transaction()?;
+        let (global_id,_,_)=sync::next_identity(&tx,payment_time)?;
+        let id=ledgers::create_opening_payment_tx(&tx,true,&global_id,opening_entry_id,payment_time,amount)?;
+        tx.commit()?; Ok(id)
+    })
+}
+#[tauri::command]
+fn create_supplier_opening_payment(db:tauri::State<'_,Database>,opening_entry_id:i64,payment_time:i64,amount:i64)->Result<i64,String>{
+    with_db_mut(&db,|c|{
+        let tx=c.transaction()?;
+        let (global_id,_,_)=sync::next_identity(&tx,payment_time)?;
+        let id=ledgers::create_opening_payment_tx(&tx,false,&global_id,opening_entry_id,payment_time,amount)?;
+        tx.commit()?; Ok(id)
+    })
+}
+#[tauri::command]
+fn cancel_customer_opening_payment(db:tauri::State<'_,Database>,payment_id:i64)->Result<(),String>{with_db_mut(&db,|c|ledgers::cancel_customer_opening_payment(c,payment_id))}
+#[tauri::command]
+fn cancel_supplier_opening_payment(db:tauri::State<'_,Database>,payment_id:i64)->Result<(),String>{with_db_mut(&db,|c|ledgers::cancel_supplier_opening_payment(c,payment_id))}
 #[tauri::command] fn create_expense(db:tauri::State<'_,Database>,expense_type:String,expense_time:i64,amount:i64,memo:String)->Result<i64,String>{with_db_mut(&db,|c|sync::create_expense_and_enqueue(c,ledgers::ExpenseInput{expense_type,expense_time,amount,memo}))}
 #[tauri::command] fn cancel_customer_payment(db:tauri::State<'_,Database>,id:i64,payment_time:i64)->Result<(),String>{with_db_mut(&db,|c|sync::cancel_customer_payment_and_enqueue(c,id,payment_time))}
 #[tauri::command] fn cancel_supplier_payment(db:tauri::State<'_,Database>,id:i64,payment_time:i64)->Result<(),String>{with_db_mut(&db,|c|sync::cancel_supplier_payment_and_enqueue(c,id,payment_time))}
@@ -142,7 +168,7 @@ pub fn run() {
             backup::spawn_scheduler(app.handle().clone());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![list_warehouses,save_warehouse,retire_warehouse,delete_warehouse,list_groups,save_group,delete_group,list_products,save_product,retire_product,delete_product,list_units,add_unit,search_products,resolve_product_warehouse,list_suppliers,save_supplier,list_purchases,create_purchase,cancel_purchase,replace_purchase,list_sync_conflicts,supplier_refund_receivable,resolve_sync_conflict,mark_sync_refund_paid,list_customers,save_customer,list_prices,set_product_prices,set_current_user,set_director_pin,current_user,close_period,reopen_period,list_audit_log,list_cancellation_requests,approve_cancellation,list_sales,create_sale,cancel_sale,replace_sale,sync_status,negative_stock_list,confirm_cross_warehouse,sync_now_command,start_sync_server,create_pairing_code,pair_device,store_sync_pairing,revoke_sync_device,list_transfers,confirm_transfer_receipt,cancel_transfer,lookup_warranty_serial,create_transfer,create_return,register_warranty_serial,sell_warranty_serial,create_customer_payment,create_supplier_payment,create_expense,cancel_customer_payment,cancel_supplier_payment,cancel_expense,profit_for_period,customer_ageing,customer_refund_payable,supplier_ageing,total_warehouse_report,revenue_by_product_report,revenue_by_industry_report,profit_report,stock_movement_report,customer_ageing_report,supplier_ageing_report,create_stocktake,import_legacy_csv,configure_backup,backup_now,restore_backup,backup_status,check_update_manifest])
+        .invoke_handler(tauri::generate_handler![list_warehouses,save_warehouse,retire_warehouse,delete_warehouse,list_groups,save_group,delete_group,list_products,save_product,retire_product,delete_product,list_units,add_unit,search_products,resolve_product_warehouse,list_suppliers,save_supplier,list_purchases,create_purchase,cancel_purchase,replace_purchase,list_sync_conflicts,supplier_refund_receivable,resolve_sync_conflict,mark_sync_refund_paid,list_customers,save_customer,list_prices,set_product_prices,set_current_user,set_director_pin,current_user,close_period,reopen_period,list_audit_log,list_cancellation_requests,approve_cancellation,list_sales,create_sale,cancel_sale,replace_sale,sync_status,negative_stock_list,confirm_cross_warehouse,sync_now_command,start_sync_server,create_pairing_code,pair_device,store_sync_pairing,revoke_sync_device,list_transfers,confirm_transfer_receipt,cancel_transfer,lookup_warranty_serial,create_transfer,create_return,register_warranty_serial,sell_warranty_serial,create_customer_payment,create_supplier_payment,list_customer_opening_debts,list_supplier_opening_debts,create_customer_opening_payment,create_supplier_opening_payment,cancel_customer_opening_payment,cancel_supplier_opening_payment,create_expense,cancel_customer_payment,cancel_supplier_payment,cancel_expense,profit_for_period,customer_ageing,customer_refund_payable,supplier_ageing,total_warehouse_report,revenue_by_product_report,revenue_by_industry_report,profit_report,stock_movement_report,customer_ageing_report,supplier_ageing_report,create_stocktake,import_legacy_csv,configure_backup,backup_now,restore_backup,backup_status,check_update_manifest])
         .run(tauri::generate_context!())
         .expect("failed to run WISE");
 }

@@ -59,8 +59,8 @@ pub fn save_supplier(db: &Connection, id: Option<i64>, code: &str, name: &str) -
 }
 
 pub fn suppliers(db: &Connection) -> rusqlite::Result<Vec<Supplier>> {
-    let mut s=db.prepare("SELECT s.id,s.code,s.name,COALESCE((SELECT SUM(e.amount) FROM supplier_entries e WHERE e.supplier_id=s.id),0)+COALESCE((SELECT SUM(e.amount) FROM supplier_payment_entries e WHERE e.supplier_id=s.id),0)+COALESCE((SELECT SUM(e.amount) FROM supplier_opening_entries e WHERE e.supplier_id=s.id),0) FROM suppliers s ORDER BY s.name")?;
-    let rows=s.query_map([],|r|Ok(Supplier{id:r.get(0)?,code:r.get(1)?,name:r.get(2)?,payable:r.get(3)?}))?.collect(); rows
+    let mut s=db.prepare("SELECT id,code,name FROM suppliers ORDER BY name")?;
+    let rows=s.query_map([],|r|Ok(Supplier{id:r.get(0)?,code:r.get(1)?,name:r.get(2)?,payable:crate::ledgers::supplier_balance(db,r.get(0)?)?}))?.collect(); rows
 }
 
 fn basis(value: &str) -> rusqlite::Result<AllocationBasis> { match value { "value"=>Ok(AllocationBasis::Value),"quantity"=>Ok(AllocationBasis::Quantity),_=>Err(rusqlite::Error::InvalidParameterName("Cơ sở phân bổ không hợp lệ.".into())) } }

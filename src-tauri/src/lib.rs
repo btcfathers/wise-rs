@@ -49,17 +49,27 @@ mod item11_12_tests;
 
 fn with_db<T>(state: &Database, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T, String> {
     let db = state.0.lock().map_err(|error| error.to_string())?;
+    governance::current_actor(&db).map_err(|error| error.to_string())?;
     f(&db).map_err(|error| error.to_string())
+}
+// Only authentication/bootstrap commands may run without an active session.
+fn with_auth_db<T>(state: &Database, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T, String> {
+    let db = state.0.lock().map_err(|error| error.to_string())?;
+    f(&db).map_err(|error| error.to_string())
+}
+fn with_director_db<T>(state: &Database, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T, String> {
+    with_db(state, |db| { governance::require_director(db)?; f(db) })
 }
 fn with_db_mut<T>(state: &Database, f: impl FnOnce(&mut Connection) -> rusqlite::Result<T>) -> Result<T, String> {
     let mut db = state.0.lock().map_err(|error| error.to_string())?;
+    governance::current_actor(&db).map_err(|error| error.to_string())?;
     f(&mut db).map_err(|error| error.to_string())
 }
 
-#[tauri::command] fn configure_backup(db: tauri::State<'_,Database>, directory:String, interval_seconds:Option<i64>, retention_count:Option<i64>)->Result<backup::BackupSettings,String>{with_db(&db,|c|backup::configure(c,&directory,interval_seconds.unwrap_or(backup::DEFAULT_INTERVAL_SECONDS),retention_count.unwrap_or(backup::DEFAULT_RETENTION_COUNT)))}
-#[tauri::command] fn backup_now(db: tauri::State<'_,Database>)->Result<backup::BackupArtifact,String>{with_db(&db,|c|backup::backup_now(c,backup::unix_now()))}
+#[tauri::command] fn configure_backup(db: tauri::State<'_,Database>, directory:String, interval_seconds:Option<i64>, retention_count:Option<i64>)->Result<backup::BackupSettings,String>{with_director_db(&db,|c|backup::configure(c,&directory,interval_seconds.unwrap_or(backup::DEFAULT_INTERVAL_SECONDS),retention_count.unwrap_or(backup::DEFAULT_RETENTION_COUNT)))}
+#[tauri::command] fn backup_now(db: tauri::State<'_,Database>)->Result<backup::BackupArtifact,String>{with_director_db(&db,|c|backup::backup_now(c,backup::unix_now()))}
 #[tauri::command] fn restore_backup(db: tauri::State<'_,Database>, backup_path:String, pre_restore_directory:Option<String>)->Result<backup::RestoreResult,String>{with_db_mut(&db,|c|backup::restore(c,&backup_path,pre_restore_directory.as_deref(),backup::unix_now()))}
-#[tauri::command] fn backup_status(db: tauri::State<'_,Database>)->Result<backup::BackupStatus,String>{with_db(&db,backup::status)}
+#[tauri::command] fn backup_status(db: tauri::State<'_,Database>)->Result<backup::BackupStatus,String>{with_director_db(&db,backup::status)}
 #[tauri::command] fn check_update_manifest(manifest_json:String)->Result<updates::UpdateCheck,String>{updates::check_manifest(env!("CARGO_PKG_VERSION"),sync::PROTOCOL_VERSION,&manifest_json)}
 
 #[tauri::command] fn list_warehouses(db: tauri::State<'_, Database>) -> Result<Vec<catalog::Warehouse>, String> { with_db(&db, catalog::warehouses) }
@@ -91,10 +101,10 @@ fn with_db_mut<T>(state: &Database, f: impl FnOnce(&mut Connection) -> rusqlite:
 #[tauri::command] fn save_customer(db: tauri::State<'_, Database>,id:Option<i64>,code:String,name:String,kind:String)->Result<i64,String>{with_db(&db,|c|sales::save_customer(c,id,&code,&name,&kind))}
 #[tauri::command] fn list_prices(db:tauri::State<'_,Database>)->Result<Vec<sales::TierPrice>,String>{with_db(&db,sales::prices)}
 #[tauri::command] fn set_product_prices(db:tauri::State<'_,Database>,product_id:i64,retail:i64,trade:i64,project:i64)->Result<(),String>{with_db(&db,|c|sales::set_prices(c,product_id,retail,trade,project))}
-#[tauri::command] fn set_current_user(db:tauri::State<'_,Database>,name:String,role:String,machine_id:String,pin:Option<String>)->Result<governance::Actor,String>{with_db(&db,|c|governance::set_current_user(c,&name,&role,&machine_id,pin.as_deref()))}
+#[tauri::command] fn set_current_user(db:tauri::State<'_,Database>,name:String,role:String,machine_id:String,pin:Option<String>)->Result<governance::Actor,String>{with_auth_db(&db,|c|governance::set_current_user(c,&name,&role,&machine_id,pin.as_deref()))}
 #[tauri::command] fn set_director_pin(db:tauri::State<'_,Database>,name:String,machine_id:String,new_pin:String)->Result<(),String>{with_db(&db,|c|governance::set_director_pin(c,&name,&machine_id,&new_pin))}
 #[tauri::command] fn current_user(db:tauri::State<'_,Database>)->Result<governance::Actor,String>{with_db(&db,governance::current_actor)}
-#[tauri::command] fn auth_status(db:tauri::State<'_,Database>)->Result<governance::AuthStatus,String>{with_db(&db,governance::auth_status)}
+#[tauri::command] fn auth_status(db:tauri::State<'_,Database>)->Result<governance::AuthStatus,String>{with_auth_db(&db,governance::auth_status)}
 #[tauri::command] fn close_period(db:tauri::State<'_,Database>,period_key:String,from_ts:i64,to_ts:i64)->Result<(),String>{with_db(&db,|c|governance::close_period(c,&period_key,from_ts,to_ts))}
 #[tauri::command] fn reopen_period(db:tauri::State<'_,Database>,period_key:String)->Result<(),String>{with_db(&db,|c|governance::reopen_period(c,&period_key))}
 #[tauri::command] fn period_status(db:tauri::State<'_,Database>)->Result<serde_json::Value,String>{with_db(&db,governance::period_status)}
@@ -115,15 +125,16 @@ fn sync_status(db:tauri::State<'_,Database>,server:tauri::State<'_,Mutex<sync_se
 #[tauri::command] fn confirm_cross_warehouse(db:tauri::State<'_,Database>,global_id:String)->Result<(),String>{with_db(&db,|c|sync::confirm_warehouse(c,&global_id))}
 #[tauri::command] fn sync_now_command(db:tauri::State<'_,Database>,server_addr:String)->Result<sync::SyncStatus,String>{let addr:std::net::SocketAddr=server_addr.trim().parse().map_err(|_|"Địa chỉ máy chủ không hợp lệ; hãy nhập dạng IP:cổng trên mạng Tailscale.".to_string())?;with_db_mut(&db,|c|sync::sync_now(c,addr).map_err(rusqlite::Error::InvalidParameterName))}
 #[tauri::command]
-fn start_sync_server(app:tauri::AppHandle,db:tauri::State<'_,Database>,server:tauri::State<'_,Mutex<sync_server::ServerRuntime>>,server_addr:String)->Result<String,String>{
-    let path=database_path(app.path().app_data_dir().map_err(|e|e.to_string())?)?;
+fn start_sync_server(db:tauri::State<'_,Database>,server:tauri::State<'_,Mutex<sync_server::ServerRuntime>>,server_addr:String)->Result<String,String>{
     let db=db.0.lock().map_err(|e|e.to_string())?;
+    governance::require_director(&db).map_err(|e|e.to_string())?;
+    let path=PathBuf::from(db.path().ok_or("Không tìm thấy cơ sở dữ liệu cục bộ.")?);
     server.lock().map_err(|e|e.to_string())?.start(&db,path,&server_addr)
 }
-#[tauri::command] fn create_pairing_code(db:tauri::State<'_,Database>)->Result<String,String>{with_db(&db,|c|sync::create_pairing_code(c,sync::unix_now()))}
-#[tauri::command] fn pair_device(db:tauri::State<'_,Database>,code:String,device_id:String,user_name:String,user_role:String)->Result<String,String>{with_db(&db,|c|sync::pair_device(c,&code,&device_id,&user_name,&user_role,sync::unix_now()))}
-#[tauri::command] fn store_sync_pairing(db:tauri::State<'_,Database>,token:String,user_name:String,user_role:String)->Result<(),String>{with_db(&db,|c|sync::store_paired_device(c,&token,&user_name,&user_role))}
-#[tauri::command] fn revoke_sync_device(db:tauri::State<'_,Database>,device_id:String)->Result<(),String>{with_db(&db,|c|sync::revoke_device(c,&device_id))}
+#[tauri::command] fn create_pairing_code(db:tauri::State<'_,Database>)->Result<String,String>{with_director_db(&db,|c|sync::create_pairing_code(c,sync::unix_now()))}
+#[tauri::command] fn pair_device(db:tauri::State<'_,Database>,code:String,device_id:String,user_name:String,user_role:String)->Result<String,String>{with_director_db(&db,|c|sync::pair_device(c,&code,&device_id,&user_name,&user_role,sync::unix_now()))}
+#[tauri::command] fn store_sync_pairing(db:tauri::State<'_,Database>,token:String,user_name:String,user_role:String)->Result<(),String>{with_director_db(&db,|c|sync::store_paired_device(c,&token,&user_name,&user_role))}
+#[tauri::command] fn revoke_sync_device(db:tauri::State<'_,Database>,device_id:String)->Result<(),String>{with_director_db(&db,|c|sync::revoke_device(c,&device_id))}
 #[tauri::command] fn list_transfers(db:tauri::State<'_,Database>)->Result<Vec<transfers::Transfer>,String>{with_db(&db,transfers::list_transfers)}
 #[tauri::command] fn cancel_transfer(db:tauri::State<'_,Database>,id:i64,document_time:i64)->Result<(),String>{with_db_mut(&db,|c|sync::cancel_transfer_and_enqueue(c,id,document_time))}
 #[tauri::command] fn lookup_warranty_serial(db:tauri::State<'_,Database>,serial:String)->Result<Option<transfers::WarrantySerial>,String>{with_db(&db,|c|transfers::lookup_serial(c,&serial))}
@@ -178,6 +189,11 @@ fn cancel_supplier_opening_payment(db:tauri::State<'_,Database>,payment_id:i64)-
 #[tauri::command] fn customer_ageing_report(db:tauri::State<'_,Database>,as_of:i64)->Result<Vec<reports::AgeingSummary>,String>{with_db(&db,|c|reports::customer_ageing(c,as_of))}
 #[tauri::command] fn supplier_ageing_report(db:tauri::State<'_,Database>,as_of:i64)->Result<Vec<reports::AgeingSummary>,String>{with_db(&db,|c|reports::supplier_ageing(c,as_of))}
 
+// Use the same command registry for the desktop and IPC authorization regressions.
+fn command_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static {
+    tauri::generate_handler![list_warehouses,save_warehouse,retire_warehouse,delete_warehouse,list_groups,save_group,delete_group,list_products,save_product,retire_product,delete_product,list_units,add_unit,search_products,resolve_product_warehouse,list_suppliers,save_supplier,list_purchases,create_purchase,cancel_purchase,replace_purchase,list_sync_conflicts,supplier_refund_receivable,resolve_sync_conflict,mark_sync_refund_paid,list_customers,save_customer,list_prices,set_product_prices,set_current_user,set_director_pin,current_user,auth_status,close_period,reopen_period,period_status,list_audit_log,list_cancellation_requests,approve_cancellation,list_sales,create_sale,cancel_sale,replace_sale,sync_status,negative_stock_list,confirm_cross_warehouse,sync_now_command,start_sync_server,create_pairing_code,pair_device,store_sync_pairing,revoke_sync_device,list_transfers,confirm_transfer_receipt,cancel_transfer,lookup_warranty_serial,create_transfer,create_return,register_warranty_serial,sell_warranty_serial,create_customer_payment,create_supplier_payment,list_customer_opening_debts,list_supplier_opening_debts,create_customer_opening_payment,create_supplier_opening_payment,cancel_customer_opening_payment,cancel_supplier_opening_payment,create_expense,cancel_customer_payment,cancel_supplier_payment,cancel_expense,profit_for_period,customer_ageing,customer_refund_payable,supplier_ageing,total_warehouse_report,revenue_by_product_report,revenue_by_industry_report,profit_report,stock_movement_report,customer_ageing_report,supplier_ageing_report,create_stocktake,import_legacy_csv,configure_backup,backup_now,restore_backup,backup_status,check_update_manifest]
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -190,7 +206,7 @@ pub fn run() {
             backup::spawn_scheduler(app.handle().clone());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![list_warehouses,save_warehouse,retire_warehouse,delete_warehouse,list_groups,save_group,delete_group,list_products,save_product,retire_product,delete_product,list_units,add_unit,search_products,resolve_product_warehouse,list_suppliers,save_supplier,list_purchases,create_purchase,cancel_purchase,replace_purchase,list_sync_conflicts,supplier_refund_receivable,resolve_sync_conflict,mark_sync_refund_paid,list_customers,save_customer,list_prices,set_product_prices,set_current_user,set_director_pin,current_user,auth_status,close_period,reopen_period,period_status,list_audit_log,list_cancellation_requests,approve_cancellation,list_sales,create_sale,cancel_sale,replace_sale,sync_status,negative_stock_list,confirm_cross_warehouse,sync_now_command,start_sync_server,create_pairing_code,pair_device,store_sync_pairing,revoke_sync_device,list_transfers,confirm_transfer_receipt,cancel_transfer,lookup_warranty_serial,create_transfer,create_return,register_warranty_serial,sell_warranty_serial,create_customer_payment,create_supplier_payment,list_customer_opening_debts,list_supplier_opening_debts,create_customer_opening_payment,create_supplier_opening_payment,cancel_customer_opening_payment,cancel_supplier_opening_payment,create_expense,cancel_customer_payment,cancel_supplier_payment,cancel_expense,profit_for_period,customer_ageing,customer_refund_payable,supplier_ageing,total_warehouse_report,revenue_by_product_report,revenue_by_industry_report,profit_report,stock_movement_report,customer_ageing_report,supplier_ageing_report,create_stocktake,import_legacy_csv,configure_backup,backup_now,restore_backup,backup_status,check_update_manifest])
+        .invoke_handler(command_handler())
         .run(tauri::generate_context!())
         .expect("failed to run WISE");
 }
@@ -200,3 +216,6 @@ mod item5_tests;
 
 #[cfg(test)]
 mod item7_tests;
+
+#[cfg(test)]
+mod command_auth_tests;

@@ -432,6 +432,23 @@ business data, credentials or server addresses may ever be committed.
   cannot edit price lists or close/reopen periods. The director may perform
   those operations. Existing direct document-cancellation calls become a
   cancellation request for an accountant; they do not post a reversal.
+- The desktop Tauri boundary also checks the local authenticated session while
+  holding the same database mutex as the operation. First-run, signed-out and
+  restore-locked sessions cannot read or write business data, including invoice
+  reads, catalogue changes, reports, sync and backup. Only `auth_status`,
+  `set_current_user` (with its existing setup/login rules) and the stateless
+  `check_update_manifest` are available without an active session.
+- Manual server open, backup configuration, manual backup export, backup
+  status and restore require a director. Pairing-code creation, local device
+  pairing, storing pairing credentials and device revocation also require a
+  director. Existing accountant business permissions, cancellation requests,
+  price/period guards and opening-stock rules are retained. A caller-supplied
+  role never grants these permissions.
+- Internal startup may open the previously director-approved saved listener
+  without a local login, including after restore. It cannot accept a new
+  address from IPC. Scheduled backup continues internally using its previously
+  approved directory; neither background operation exposes a session-free
+  Tauri command for changing settings or exporting data.
 - A cancellation request records the document type/ID, requester, request
   time, decision, director and decision time. Approval atomically appends the
   reversal and changes the original document status; rejection leaves the

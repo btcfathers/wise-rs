@@ -34,3 +34,6 @@ Linux and Windows execute Rust tests, guard self-tests, the staged-content
 guard, sync UI tests, desktop release builds and installer bundles. No release
 publication step was added. The final handoff must identify the pushed commit,
 CI run URL, exact matching head and both OS conclusions. Main is not merged.
+
+Remote publication is currently BLOCKED by repository write permission; Linux
+and Windows exact-head CI are NOT RUN. See `REMOTE.md` for filtered evidence.

@@ -4,7 +4,7 @@ use crate::{catalog, governance as g, ledgers, purchasing, sales, stocktake};
 use serde_json::json;
 
 fn db(device: &str) -> Connection {
-    let d = Connection::open_in_memory().unwrap();
+    let d = Connection::open_in_memory().unwrap();crate::governance::set_current_user(&d,"Local director","director","local",Some("2468")).unwrap();
     for migrate in [g::migrate, catalog::migrate, purchasing::migrate, sales::migrate,
         super::migrate, crate::transfers::migrate, ledgers::migrate, stocktake::migrate] {
         migrate(&d).unwrap();

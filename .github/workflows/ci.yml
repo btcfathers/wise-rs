@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, codex/gate5-restore-cancel, codex/gate5-refund-restore, codex/item13-invoice-ui]
+    branches: [main, codex/gate5-restore-cancel, codex/gate5-refund-restore, codex/item13-invoice-ui, codex/item9-pin-argon2]
   pull_request:
 
 jobs:
@@ -42,7 +42,7 @@ jobs:
         run: |
           node scripts/check-public-evidence.cjs --self-test
           node scripts/check-public-evidence.cjs
-          node --test ui/sync.test.cjs ui/invoice.test.cjs ui/workflows.test.cjs
+          node --test ui/*.test.cjs
       - name: Build desktop app
         run: cargo build --release --package wise --target ${{ matrix.target }}
       - name: Build installer bundle

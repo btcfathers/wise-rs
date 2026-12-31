@@ -206,7 +206,7 @@ mod tests {
     use crate::{catalog, purchasing, sales, sync, transfers};
 
     fn setup() -> (Connection,i64,i64,i64,i64,i64) {
-        let mut db=Connection::open_in_memory().unwrap(); catalog::migrate(&db).unwrap(); purchasing::migrate(&db).unwrap(); sales::migrate(&db).unwrap(); sync::migrate(&db).unwrap(); transfers::migrate(&db).unwrap();
+        let mut db=Connection::open_in_memory().unwrap();crate::governance::set_current_user(&db,"Local director","director","local",Some("2468")).unwrap(); catalog::migrate(&db).unwrap(); purchasing::migrate(&db).unwrap(); sales::migrate(&db).unwrap(); sync::migrate(&db).unwrap(); transfers::migrate(&db).unwrap();
         let a=catalog::save_warehouse(&db,None,"A","Kho A").unwrap(); let b=catalog::save_warehouse(&db,None,"B","Kho B").unwrap();
         let g=catalog::save_group(&db,None,"Nhom ong",Some(a)).unwrap(); let p=catalog::save_product(&db,None,"P","Ong gia","",None,Some(g),Some(a),"cai").unwrap(); let u=catalog::units(&db,p).unwrap()[0].id;
         let s=purchasing::save_supplier(&db,None,"SUP","NCC gia").unwrap();

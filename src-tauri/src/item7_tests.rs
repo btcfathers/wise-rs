@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 struct F { d: Connection, w:i64, w2:i64, p:i64, u:i64, supplier:i64 }
 impl F {
     fn new()->Self {
-        let d=Connection::open_in_memory().unwrap();
+        let d=Connection::open_in_memory().unwrap();crate::governance::set_current_user(&d,"Local director","director","local",Some("2468")).unwrap();
         catalog::migrate(&d).unwrap();p::migrate(&d).unwrap();s::migrate(&d).unwrap();y::migrate(&d).unwrap();t::migrate(&d).unwrap();l::migrate(&d).unwrap();g::migrate(&d).unwrap();
         g::set_director_pin(&d,"Local director","local","1234").unwrap();
         let w=catalog::save_warehouse(&d,None,"W","Kho giả").unwrap();let w2=catalog::save_warehouse(&d,None,"W2","Kho giả 2").unwrap();

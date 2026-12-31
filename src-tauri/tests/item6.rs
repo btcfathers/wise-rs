@@ -5,7 +5,7 @@ use wise_lib::{catalog, ledgers, purchasing, reports, sales, stocktake};
 const HEADER: &str = "source_id,code,amount,debt_date\n";
 
 fn db() -> Connection {
-    let d = Connection::open_in_memory().unwrap();
+    let d = Connection::open_in_memory().unwrap();wise_lib::governance::set_current_user(&d,"Local director","director","local",Some("2468")).unwrap();
     catalog::migrate(&d).unwrap();
     purchasing::migrate(&d).unwrap();
     sales::migrate(&d).unwrap();

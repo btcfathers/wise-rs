@@ -386,11 +386,30 @@ business data, credentials or server addresses may ever be committed.
 - v1 uses a deliberately small local identity model: a local user profile has
   a display name, one of `director` or `accountant`, and a machine ID. The
   current profile is stored in the local SQLite database. A director profile
-  has a first-run PIN; SQLite stores only a SHA-256 hash and a random salt,
-  never the clear PIN. The PIN is never written to the audit log.
-  The first local profile is a director so an installation can be configured;
-  changing the current profile is an explicit core command, not a UI-only
-  choice.
+  must have a PIN before it can act as director. Fresh migrations create no
+  profile or current actor. The first user explicitly creates a director
+  profile and sets a non-empty PIN; the Vietnamese UI blocks application
+  entry until setup and confirms the PIN twice. Profile changes remain an
+  explicit core command. Accountant behavior after initial setup is unchanged.
+  The local session stores its authenticated profile separately from the
+  temporary device-token actor used during server sync audit. Migration retains
+  valid old sessions but never authenticates a PIN-less default director.
+- PINs use the RustCrypto `argon2` crate: Argon2id v19, memory 19,456 KiB,
+  two passes, one lane, 32-byte output and a fresh random 16-byte salt. A PHC
+  string stored as a BLOB carries algorithm, version, parameters, salt and
+  hash; the legacy salt column is cleared. PINs never enter audit or logs.
+  Existing SHA-256-plus-salt records are verified only for login, then upgraded
+  transactionally to Argon2id before selecting the actor. Failed verification
+  leaves the hash and session unchanged and appends failed-auth audit evidence.
+- Legacy PIN-less default directors retain their IDs, data and audit history,
+  but cannot act. If no director PIN has ever been configured, explicit first
+  setup can set a PIN on that active profile or create a new director. Existing
+  inactive PIN-bearing profiles also prevent reopening unauthenticated setup.
+  Once a PIN exists, creating another director or changing any director PIN
+  requires an authenticated director. A restore-locked session cannot perform
+  first setup or create a profile, even when an old profile has no PIN; the
+  existing restore restrictions remain authoritative. No recovery/reset,
+  lockout, or additional PIN length policy is introduced by item 9.
 - Authorization is enforced inside the Rust/core transaction before a write.
   The accountant may read cost and reports and create normal documents, but
   cannot edit price lists or close/reopen periods. The director may perform

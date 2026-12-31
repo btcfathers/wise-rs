@@ -7,7 +7,7 @@ name: CI macOS (non-blocking)
 # congestion clears.
 on:
   push:
-    branches: [main]
+    branches: [main, codex/item9-pin-argon2]
   pull_request:
   workflow_dispatch:
 

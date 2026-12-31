@@ -3,6 +3,7 @@
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use argon2::{password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString}, Algorithm, Argon2, Params, Version};
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct Actor {
@@ -29,8 +30,8 @@ fn schema_sql() -> &'static str {
         UNIQUE(name,machine_id)
     );
     CREATE TABLE IF NOT EXISTS current_user(user_id INTEGER PRIMARY KEY CHECK(user_id=1), app_user_id INTEGER NOT NULL REFERENCES app_users(id));
-    CREATE TABLE IF NOT EXISTS local_session(id INTEGER PRIMARY KEY CHECK(id=1),needs_login INTEGER NOT NULL CHECK(needs_login IN(0,1)));
-    INSERT OR IGNORE INTO local_session VALUES(1,0);
+    CREATE TABLE IF NOT EXISTS local_session(id INTEGER PRIMARY KEY CHECK(id=1),needs_login INTEGER NOT NULL CHECK(needs_login IN(0,1)),authenticated_user_id INTEGER REFERENCES app_users(id));
+    INSERT OR IGNORE INTO local_session(id,needs_login) VALUES(1,0);
     CREATE TABLE IF NOT EXISTS audit_log(
         id INTEGER PRIMARY KEY,
         actor_user_id INTEGER REFERENCES app_users(id),
@@ -103,9 +104,7 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(schema_sql())?;
     add_pin_columns(db)?;
     migrate_requests(db)?;
-    db.execute("INSERT OR IGNORE INTO app_users(name,role,machine_id,created_at) VALUES('Local director','director','local',unixepoch())", [])?;
-    let id: i64 = db.query_row("SELECT id FROM app_users WHERE name='Local director' AND machine_id='local'", [], |r| r.get(0))?;
-    db.execute("INSERT OR IGNORE INTO current_user(user_id,app_user_id) VALUES(1,?1)", [id])?;
+    add_session_identity(db)?;
     Ok(())
 }
 
@@ -113,9 +112,7 @@ pub fn migrate_tx(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute_batch(schema_sql())?;
     add_pin_columns(tx)?;
     migrate_requests(tx)?;
-    tx.execute("INSERT OR IGNORE INTO app_users(name,role,machine_id,created_at) VALUES('Local director','director','local',unixepoch())", [])?;
-    let id: i64 = tx.query_row("SELECT id FROM app_users WHERE name='Local director' AND machine_id='local'", [], |r| r.get(0))?;
-    tx.execute("INSERT OR IGNORE INTO current_user(user_id,app_user_id) VALUES(1,?1)", [id])?;
+    add_session_identity(tx)?;
     Ok(())
 }
 
@@ -134,10 +131,51 @@ fn add_pin_columns(db: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+fn add_session_identity(db: &Connection) -> rusqlite::Result<()> {
+    let exists = db.prepare("PRAGMA table_info(local_session)")?.query_map([], |r| r.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?.iter().any(|name| name == "authenticated_user_id");
+    if !exists {
+        db.execute("ALTER TABLE local_session ADD COLUMN authenticated_user_id INTEGER REFERENCES app_users(id)", [])?;
+        // Retain valid legacy sessions only. The migration-created PIN-less
+        // director is never an authenticated principal, even if another PIN exists.
+        db.execute("UPDATE local_session SET authenticated_user_id=(SELECT u.id FROM current_user c JOIN app_users u ON u.id=c.app_user_id WHERE u.active=1 AND (u.role='accountant' OR u.director_pin_hash IS NOT NULL)) WHERE id=1", [])?;
+    }
+    Ok(())
+}
+
+/// UI state exposes identities only, never hashes or salts. Restore lock takes priority.
+#[derive(Debug, Serialize)]
+pub struct AuthStatus {
+    pub setup_required: bool,
+    pub needs_login: bool,
+    pub actor: Option<Actor>,
+    pub setup_profile: Option<Actor>,
+}
+
+const FIRST_SETUP: &str = "Phải thiết lập Giám đốc và PIN lần đầu trước khi sử dụng WISE.";
+
+fn setup_required(db: &Connection) -> rusqlite::Result<bool> {
+    // Include inactive profiles: retirement must not reopen unauthenticated bootstrap.
+    db.query_row("SELECT NOT EXISTS(SELECT 1 FROM app_users WHERE role='director' AND director_pin_hash IS NOT NULL)", [], |r| r.get(0))
+}
+
+pub fn auth_status(db: &Connection) -> rusqlite::Result<AuthStatus> {
+    migrate(db)?;
+    let needs_login = session_locked(db)?;
+    let setup_required = !needs_login && setup_required(db)?;
+    let profile = actor_without_session(db).optional()?;
+    Ok(AuthStatus {
+        setup_required,
+        needs_login,
+        actor: current_actor(db).ok(),
+        setup_profile: if setup_required { profile.filter(|a| a.role == DIRECTOR) } else { None },
+    })
+}
+
 pub fn current_actor(db: &Connection) -> rusqlite::Result<Actor> {
     migrate(db)?;
     require_session(db)?;
-    actor_without_session(db)
+    actor_without_session(db).optional()?.ok_or_else(|| invalid("Hãy đăng nhập bằng hồ sơ hiện tại."))
 }
 
 fn actor_without_session(db: &Connection) -> rusqlite::Result<Actor> {
@@ -146,127 +184,147 @@ fn actor_without_session(db: &Connection) -> rusqlite::Result<Actor> {
     })
 }
 
+fn session_locked(db: &Connection) -> rusqlite::Result<bool> {
+    db.query_row("SELECT needs_login FROM local_session WHERE id=1", [], |r| r.get(0))
+}
+
 fn require_session(db: &Connection) -> rusqlite::Result<()> {
-    let needs_login: bool = db.query_row("SELECT needs_login FROM local_session WHERE id=1", [], |r| r.get(0))?;
-    if needs_login { return Err(rusqlite::Error::InvalidParameterName("Phiên cũ đã kết thúc sau khôi phục; hãy đăng nhập lại bằng quyền hiện tại.".into())); }
+    if session_locked(db)? { return Err(invalid("Phiên cũ đã kết thúc sau khôi phục; hãy đăng nhập lại bằng quyền hiện tại.")); }
+    if setup_required(db)? { return Err(invalid(FIRST_SETUP)); }
+    // Sync temporarily selects a token-authenticated audit actor inside its
+    // transaction. Keep the actual local login principal separate; a PIN-less
+    // local profile cannot obtain a session through that temporary selection.
+    let valid: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM local_session s JOIN app_users u ON u.id=s.authenticated_user_id WHERE s.id=1 AND u.active=1 AND (u.role='accountant' OR u.director_pin_hash IS NOT NULL))", [], |r| r.get(0))?;
+    if !valid { return Err(invalid("Hãy đăng nhập bằng hồ sơ đã thiết lập PIN Giám đốc hoặc hồ sơ Kế toán hiện tại.")); }
     Ok(())
 }
 
-fn pin_digest(pin: &str, salt: &[u8]) -> Vec<u8> {
+fn legacy_pin_matches(pin: &str, hash: &[u8], salt: &[u8]) -> bool {
+    if hash.len() != 32 || salt.len() != 16 { return false; }
     let mut hasher = Sha256::new();
     hasher.update(salt);
     hasher.update(pin.as_bytes());
-    hasher.finalize().to_vec()
+    let expected = hasher.finalize();
+    expected.iter().zip(hash).fold(0u8, |difference, (a, b)| difference | (a ^ b)) == 0
 }
 
-fn random_salt(db: &Connection) -> rusqlite::Result<Vec<u8>> {
-    db.query_row("SELECT randomblob(16)", [], |row| row.get(0))
+fn pin_matches(pin: &str, hash: &[u8], salt: Option<&[u8]>) -> bool {
+    // Legacy binary hashes may start with any byte, including '$'. Their fixed
+    // size and separate salt distinguish them from self-contained PHC records.
+    if hash.len() == 32 {
+        return salt.is_some_and(|salt| legacy_pin_matches(pin, hash, salt));
+    }
+    // Malformed PHC records never fall back to the legacy verifier.
+    std::str::from_utf8(hash).ok().and_then(|s| PasswordHash::new(s).ok())
+        .filter(|h| h.algorithm == argon2::ARGON2ID_IDENT && h.version == Some(19))
+        .is_some_and(|h| Argon2::default().verify_password(pin.as_bytes(), &h).is_ok())
 }
 
-fn pin_matches(pin: &str, hash: &[u8], salt: &[u8]) -> bool {
-    let expected = pin_digest(pin, salt);
-    expected.len() == hash.len() && expected.iter().zip(hash).fold(0u8, |difference, (a, b)| difference | (a ^ b)) == 0
-}
-
-fn failed_director_auth(db: &Connection, object_id: &str) -> rusqlite::Result<()> {
-    // Authentication failure must still be auditable while the old session is locked.
-    let actor = actor_without_session(db)?;
-    db.execute("INSERT INTO audit_log(actor_user_id,actor_name,actor_role,machine_id,action,object_type,object_id,metadata_json) VALUES(?1,?2,?3,?4,'failed_director_auth','app_user',?5,'{\"reason\":\"invalid_pin\"}')",
-        params![actor.id,actor.name,actor.role,actor.machine_id,object_id])?;
+fn failed_director_auth(db: &Connection, target_id: i64) -> rusqlite::Result<()> {
+    // Auditable even with a restore-locked or missing current actor; never log the PIN.
+    db.execute("INSERT INTO audit_log(actor_user_id,actor_name,actor_role,machine_id,action,object_type,object_id,metadata_json) SELECT id,name,role,machine_id,'failed_director_auth','app_user',?1,'{\"reason\":\"invalid_pin\"}' FROM app_users WHERE id=COALESCE((SELECT app_user_id FROM current_user WHERE user_id=1),?2)",
+        params![target_id.to_string(),target_id])?;
     Ok(())
 }
 
 fn set_pin_for_user(db: &Connection, user_id: i64, pin: &str) -> rusqlite::Result<()> {
-    if pin.is_empty() {
-        return Err(rusqlite::Error::InvalidParameterName("PIN không được để trống.".into()));
-    }
-    let salt = random_salt(db)?;
-    let hash = pin_digest(pin, &salt);
-    db.execute("UPDATE app_users SET director_pin_hash=?1,director_pin_salt=?2 WHERE id=?3 AND role='director'", params![hash, salt, user_id])?;
+    if pin.is_empty() { return Err(invalid("PIN không được để trống.")); }
+    let random: Vec<u8> = db.query_row("SELECT randomblob(16)", [], |r| r.get(0))?;
+    let salt = SaltString::encode_b64(&random).map_err(|_| invalid("Không thể tạo salt PIN."))?;
+    // Desktop baseline: Argon2id v19, 19 MiB, 2 passes, 1 lane, 32-byte output.
+    // The PHC blob carries algorithm, version, parameters, random 16-byte salt and hash.
+    let params = Params::new(19_456, 2, 1, Some(32)).map_err(|_| invalid("Tham số PIN không hợp lệ."))?;
+    let hash = Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+        .hash_password(pin.as_bytes(), &salt).map_err(|_| invalid("Không thể tạo mã băm PIN."))?.to_string();
+    db.execute("UPDATE app_users SET director_pin_hash=?1,director_pin_salt=NULL WHERE id=?2 AND role='director'", params![hash.as_bytes(), user_id])?;
     Ok(())
 }
 
+fn select_actor(db: &Connection, id: i64) -> rusqlite::Result<Actor> {
+    db.execute("INSERT INTO current_user(user_id,app_user_id) VALUES(1,?1) ON CONFLICT(user_id) DO UPDATE SET app_user_id=excluded.app_user_id", [id])?;
+    db.execute("UPDATE local_session SET needs_login=0,authenticated_user_id=?1 WHERE id=1", [id])?;
+    current_actor(db)
+}
+
 pub fn set_current_user(db: &Connection, name: &str, role: &str, machine_id: &str, pin: Option<&str>) -> rusqlite::Result<Actor> {
-    if !matches!(role, DIRECTOR | ACCOUNTANT) { return Err(rusqlite::Error::InvalidParameterName("Vai trò không hợp lệ.".into())); }
+    if !matches!(role, DIRECTOR | ACCOUNTANT) { return Err(invalid("Vai trò không hợp lệ.")); }
     migrate(db)?;
-    if name.trim().is_empty() || machine_id.trim().is_empty() {
-        return Err(rusqlite::Error::InvalidParameterName("Tên và mã máy không được để trống.".into()));
-    }
-    let current = actor_without_session(db)?;
+    if name.trim().is_empty() || machine_id.trim().is_empty() { return Err(invalid("Tên và mã máy không được để trống.")); }
+    // Read authority and update hash/session in one transaction. A concurrent
+    // PIN change must never be overwritten by a stale successful login.
+    let tx = db.unchecked_transaction()?;
+    let db: &Connection = &tx;
     let target: Option<(i64, Option<Vec<u8>>, Option<Vec<u8>>)> = db.query_row(
         "SELECT id,director_pin_hash,director_pin_salt FROM app_users WHERE name=?1 AND machine_id=?2 AND role=?3 AND active=1",
-        params![name.trim(), machine_id.trim(), role],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        params![name.trim(), machine_id.trim(), role], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     ).optional()?;
+    let locked = session_locked(db)?;
+    if locked && target.is_none() { return Err(invalid("Hồ sơ hoặc quyền cũ không còn hiệu lực; hãy đăng nhập lại bằng hồ sơ hiện tại.")); }
 
-    let locked: bool = db.query_row("SELECT needs_login FROM local_session WHERE id=1", [], |r| r.get(0))?;
-    if locked && target.is_none() {
-        return Err(rusqlite::Error::InvalidParameterName("Hồ sơ hoặc quyền cũ không còn hiệu lực; hãy đăng nhập lại bằng hồ sơ hiện tại.".into()));
+    if !locked && setup_required(db)? {
+        if role != DIRECTOR { return Err(invalid(FIRST_SETUP)); }
+        let pin = pin.filter(|p| !p.is_empty()).ok_or_else(|| invalid(FIRST_SETUP))?;
+        let id = if let Some((id, _, _)) = target { id } else {
+            tx.execute("INSERT INTO app_users(name,role,machine_id,created_at) VALUES(?1,'director',?2,unixepoch())", params![name.trim(), machine_id.trim()])?;
+            tx.last_insert_rowid()
+        };
+        set_pin_for_user(&tx, id, pin)?;
+        let actor = select_actor(&tx, id)?;
+        audit(&tx, "setup_director_pin", "app_user", &id.to_string(), "{}")?;
+        tx.commit()?;
+        return Ok(actor);
     }
+
     if role == DIRECTOR {
         if let Some((id, hash, salt)) = target {
-            match (hash.as_deref(), salt.as_deref(), pin) {
-                (Some(hash), Some(salt), Some(pin)) if pin_matches(pin, hash, salt) => {}
-                _ => {
-                    failed_director_auth(db, &id.to_string())?;
-                    return Err(rusqlite::Error::InvalidParameterName("PIN Giám đốc không đúng.".into()));
-                }
+            let valid = hash.as_deref().zip(pin).is_some_and(|(hash, pin)| pin_matches(pin, hash, salt.as_deref()));
+            if !valid {
+                failed_director_auth(db, id)?;
+                tx.commit()?;
+                return Err(invalid("PIN Giám đốc không đúng."));
             }
-            db.execute("UPDATE current_user SET app_user_id=?1 WHERE user_id=1", [id])?;
-            db.execute("UPDATE local_session SET needs_login=0 WHERE id=1", [])?;
-            return current_actor(db);
+            if hash.as_ref().unwrap().len() == 32 { set_pin_for_user(&tx, id, pin.unwrap())?; }
+            let actor = select_actor(&tx, id)?;
+            tx.commit()?;
+            return Ok(actor);
         }
-
-        let first_run = current.role == DIRECTOR && db.query_row("SELECT COUNT(*) FROM app_users WHERE role='director' AND director_pin_hash IS NOT NULL", [], |row| row.get::<_, i64>(0))? == 0;
-        if current.role != DIRECTOR && !first_run {
-            return Err(rusqlite::Error::InvalidParameterName("Chỉ Giám đốc đã xác thực mới được tạo hoặc sửa hồ sơ Giám đốc.".into()));
-        }
-        let pin = pin.ok_or_else(|| rusqlite::Error::InvalidParameterName("Phải đặt PIN Giám đốc lần đầu.".into()))?;
-        if pin.is_empty() { return Err(rusqlite::Error::InvalidParameterName("PIN không được để trống.".into())); }
-        db.execute("INSERT INTO app_users(name,role,machine_id,created_at) VALUES(?1,'director',?2,unixepoch())", params![name.trim(), machine_id.trim()])?;
-        let id = db.last_insert_rowid();
-        set_pin_for_user(db, id, pin)?;
-        db.execute("UPDATE current_user SET app_user_id=?1 WHERE user_id=1", [id])?;
-        return current_actor(db);
+        require_director(db)?;
+        let pin = pin.filter(|p| !p.is_empty()).ok_or_else(|| invalid("Phải đặt PIN Giám đốc lần đầu."))?;
+        tx.execute("INSERT INTO app_users(name,role,machine_id,created_at) VALUES(?1,'director',?2,unixepoch())", params![name.trim(), machine_id.trim()])?;
+        let id = tx.last_insert_rowid();
+        set_pin_for_user(&tx, id, pin)?;
+        let actor = select_actor(&tx, id)?;
+        tx.commit()?;
+        return Ok(actor);
     }
 
-    let id: i64 = match target {
-        Some((id, _, _)) => id,
-        None => {
-            db.execute("INSERT INTO app_users(name,role,machine_id,created_at) VALUES(?1,'accountant',?2,unixepoch())", params![name.trim(), machine_id.trim()])?;
-            db.last_insert_rowid()
-        }
+    let id = if let Some((id, _, _)) = target { id } else {
+        tx.execute("INSERT INTO app_users(name,role,machine_id,created_at) VALUES(?1,'accountant',?2,unixepoch())", params![name.trim(), machine_id.trim()])?;
+        tx.last_insert_rowid()
     };
-    db.execute("UPDATE current_user SET app_user_id=?1 WHERE user_id=1", [id])?;
-    db.execute("UPDATE local_session SET needs_login=0 WHERE id=1", [])?;
-    current_actor(db)
+    let actor = select_actor(&tx, id)?;
+    tx.commit()?;
+    Ok(actor)
 }
 
 pub fn set_director_pin(db: &Connection, name: &str, machine_id: &str, new_pin: &str) -> rusqlite::Result<()> {
     migrate(db)?;
-    let current = current_actor(db)?;
-    let user_id: Option<i64> = db.query_row("SELECT id FROM app_users WHERE name=?1 AND machine_id=?2 AND role='director' AND active=1", params![name.trim(), machine_id.trim()], |row| row.get(0)).optional()?;
-    let user_id = user_id.ok_or_else(|| rusqlite::Error::InvalidParameterName("Không tìm thấy hồ sơ Giám đốc.".into()))?;
-    let has_any_pin: i64 = db.query_row("SELECT COUNT(*) FROM app_users WHERE role='director' AND director_pin_hash IS NOT NULL", [], |row| row.get(0))?;
-    if current.role != DIRECTOR && has_any_pin > 0 {
-        return Err(rusqlite::Error::InvalidParameterName("Chỉ Giám đốc đã xác thực mới được đổi PIN.".into()));
-    }
-    set_pin_for_user(db, user_id, new_pin)?;
-    audit(db, "change_director_pin", "app_user", &user_id.to_string(), "{}")
+    require_director(db)?;
+    let user_id: i64 = db.query_row("SELECT id FROM app_users WHERE name=?1 AND machine_id=?2 AND role='director' AND active=1", params![name.trim(), machine_id.trim()], |r| r.get(0)).optional()?.ok_or_else(|| invalid("Không tìm thấy hồ sơ Giám đốc."))?;
+    let tx = db.unchecked_transaction()?;
+    set_pin_for_user(&tx, user_id, new_pin)?;
+    audit(&tx, "change_director_pin", "app_user", &user_id.to_string(), "{}")?;
+    tx.commit()
 }
 
 pub fn require_director(db: &Connection) -> rusqlite::Result<Actor> {
-    let actor=current_actor(db)?;
-    if actor.role != DIRECTOR { return Err(rusqlite::Error::InvalidParameterName("Chỉ Giám đốc được phép thực hiện thao tác này.".into())); }
+    let actor = current_actor(db)?;
+    if actor.role != DIRECTOR { return Err(invalid("Chỉ Giám đốc được phép thực hiện thao tác này.")); }
     Ok(actor)
 }
 
 pub fn require_director_tx(tx: &Transaction<'_>) -> rusqlite::Result<Actor> {
-    migrate_tx(tx)?;
-    require_session(tx)?;
-    let actor: Actor = tx.query_row("SELECT u.id,u.name,u.role,u.machine_id FROM current_user c JOIN app_users u ON u.id=c.app_user_id WHERE u.active=1", [], |r| Ok(Actor{id:r.get(0)?,name:r.get(1)?,role:r.get(2)?,machine_id:r.get(3)?}))?;
-    if actor.role != DIRECTOR { return Err(rusqlite::Error::InvalidParameterName("Chỉ Giám đốc được phép thực hiện thao tác này.".into())); }
-    Ok(actor)
+    current_actor(tx).and_then(|actor| if actor.role == DIRECTOR { Ok(actor) } else { Err(invalid("Chỉ Giám đốc được phép thực hiện thao tác này.")) })
 }
 
 pub fn guard_document_time_tx(tx: &Transaction<'_>, document_time: i64) -> rusqlite::Result<()> {
@@ -279,8 +337,7 @@ pub fn guard_document_time_tx(tx: &Transaction<'_>, document_time: i64) -> rusql
 
 pub fn audit_tx(tx: &Transaction<'_>, action: &str, object_type: &str, object_id: &str, metadata: &str) -> rusqlite::Result<()> {
     migrate_tx(tx)?;
-    require_session(tx)?;
-    let actor: Actor = tx.query_row("SELECT u.id,u.name,u.role,u.machine_id FROM current_user c JOIN app_users u ON u.id=c.app_user_id WHERE u.active=1", [], |r| Ok(Actor{id:r.get(0)?,name:r.get(1)?,role:r.get(2)?,machine_id:r.get(3)?}))?;
+    let actor = current_actor(tx)?;
     tx.execute("INSERT INTO audit_log(actor_user_id,actor_name,actor_role,machine_id,action,object_type,object_id,metadata_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)", params![actor.id,actor.name,actor.role,actor.machine_id,action,object_type,object_id,metadata])?;
     Ok(())
 }
@@ -425,7 +482,7 @@ mod tests {
     use crate::{catalog, purchasing, sales};
     use rusqlite::Connection;
 
-    fn db() -> Connection { let d=Connection::open_in_memory().unwrap(); migrate(&d).unwrap(); d }
+    fn db() -> Connection { let d=Connection::open_in_memory().unwrap();crate::governance::set_current_user(&d,"Local director","director","local",Some("2468")).unwrap(); migrate(&d).unwrap(); d }
 
     #[test]
     fn accountant_is_blocked_and_director_can_close_period() {
@@ -501,8 +558,8 @@ mod tests {
         set_current_user(&d, "Kế toán bảo vệ", ACCOUNTANT, "máy-kế", None).unwrap();
         set_current_user(&d, "Local director", DIRECTOR, "local", Some("1357")).unwrap();
         assert_eq!(current_actor(&d).unwrap().role, DIRECTOR);
-        let (hash, salt): (Vec<u8>, Vec<u8>) = d.query_row("SELECT director_pin_hash,director_pin_salt FROM app_users WHERE name='Local director'", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
-        assert!(!hash.is_empty() && !salt.is_empty());
+        let (hash, salt): (Vec<u8>, Option<Vec<u8>>) = d.query_row("SELECT director_pin_hash,director_pin_salt FROM app_users WHERE name='Local director'", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        assert!(hash.starts_with(b"$argon2id$") && salt.is_none());
         let dump: String = d.query_row("SELECT group_concat(CAST(director_pin_hash AS TEXT),'|') FROM app_users", [], |row| row.get(0)).unwrap_or_default();
         assert!(!dump.contains("1357"));
         let audit = serde_json::to_string(&list_audit(&d).unwrap()).unwrap();

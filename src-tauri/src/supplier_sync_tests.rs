@@ -4,7 +4,7 @@ use crate::{catalog, governance, ledgers, purchasing, sales};
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 
 fn fixture(device: &str) -> (Connection, i64, i64) {
-    let mut db = Connection::open_in_memory().unwrap();
+    let mut db = Connection::open_in_memory().unwrap();crate::governance::set_current_user(&db,"Local director","director","local",Some("2468")).unwrap();
     for m in [governance::migrate, catalog::migrate, purchasing::migrate, sales::migrate,
         migrate, crate::transfers::migrate, ledgers::migrate, crate::stocktake::migrate] { m(&db).unwrap(); }
     db.execute("UPDATE sync_state SET value=?1 WHERE key='device_id'", [device]).unwrap();

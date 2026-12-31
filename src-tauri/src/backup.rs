@@ -356,7 +356,7 @@ mod tests {
     use super::*;
     pub(super) fn tempdir(name:&str) -> PathBuf { let path=std::env::temp_dir().join(format!("wise-task12-{name}-{}",std::process::id())); let _=fs::remove_dir_all(&path); fs::create_dir_all(&path).unwrap(); path }
 
-    fn db() -> Connection { let db=Connection::open_in_memory().unwrap(); db.execute_batch("CREATE TABLE products(code TEXT PRIMARY KEY,name TEXT);CREATE TABLE stock_balances(product_code TEXT,quantity INTEGER,value INTEGER);CREATE TABLE customer_debts(customer_code TEXT,amount INTEGER);").unwrap(); db }
+    fn db() -> Connection { let db=Connection::open_in_memory().unwrap();crate::governance::set_current_user(&db,"Local director","director","local",Some("2468")).unwrap(); db.execute_batch("CREATE TABLE products(code TEXT PRIMARY KEY,name TEXT);CREATE TABLE stock_balances(product_code TEXT,quantity INTEGER,value INTEGER);CREATE TABLE customer_debts(customer_code TEXT,amount INTEGER);").unwrap(); db }
     fn configured(db:&Connection, dir:&Path) { configure(db,dir.to_str().unwrap(),60,2).unwrap(); }
 
     #[test]

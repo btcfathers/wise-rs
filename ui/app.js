@@ -9,13 +9,63 @@ let warehouses = [], groups = [], products = [];
 let suppliers = [], purchaseDraft = [], customers = [], productPrices = [], saleDraft = [], editingSaleId = null, sales = [];
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
 const call = async (command, args = {}) => { if (!invoke) throw new Error("Quản lý danh mục cần chạy trong ứng dụng WISE."); return invoke(command, args); };
-function showRole(role) {
-  if (!roleNames[role]) return;
-  picker.hidden = true; confirmation.hidden = true; catalogApp.hidden = false;
-  selectedRole.textContent = `Vai trò đã chọn: ${roleNames[role]}.`;
-  refreshSync(role).catch(showError);const savedAddr=localStorage.getItem("wise-sync-addr");if(savedAddr)document.querySelector("#sync-server-addr").value=savedAddr;
-  refresh().catch(showError);
+let authSetup=false, activeMachineRole=null;
+function showAuth(s) {
+  catalogApp.hidden=true;
+  document.querySelector("#auth-panel").hidden=false;
+  authSetup=s.setup_required;
+  document.querySelector("#auth-status").textContent=authSetup
+    ? "Phải thiết lập Giám đốc và PIN lần đầu trước khi sử dụng WISE. Tạo hồ sơ và nhập PIN hai lần."
+    : s.needs_login?"Phiên cũ đã kết thúc sau khôi phục. Hãy đăng nhập lại bằng hồ sơ và quyền hiện tại.":"Hãy đăng nhập hoặc chọn hồ sơ hiện tại.";
+  document.querySelector("#auth-confirm-label").hidden=!authSetup;
+  document.querySelector("#auth-pin-confirm").required=authSetup;
+  document.querySelector("#auth-pin").required=authSetup;
+  document.querySelector("#auth-pin").autocomplete=authSetup?"new-password":"current-password";
+  document.querySelector("#auth-role").disabled=authSetup;
+  document.querySelector("#auth-role").value=authSetup?"director":"";
+  document.querySelector("#auth-submit").textContent=authSetup?"Thiết lập PIN và đăng nhập":"Đăng nhập";
+  if(s.setup_profile){
+    document.querySelector("#auth-name").value=s.setup_profile.name;
+    document.querySelector("#auth-machine").value=s.setup_profile.machine_id;
+  }
 }
+async function showRole(role) {
+  if (!roleNames[role]) return;
+  activeMachineRole=role;
+  picker.hidden=true; confirmation.hidden=true; catalogApp.hidden=true;
+  selectedRole.textContent=`Vai trò đã chọn: ${roleNames[role]}.`;
+  try {
+    const s=await call("auth_status");
+    if(!s.actor){showAuth(s);return;}
+    document.querySelector("#auth-panel").hidden=true;
+    document.querySelector("#actor-summary").textContent=`${s.actor.name} · ${s.actor.role==="director"?"Giám đốc":"Kế toán"} · ${s.actor.machine_id}`;
+    catalogApp.hidden=false;
+    const savedAddr=localStorage.getItem("wise-sync-addr");if(savedAddr)document.querySelector("#sync-server-addr").value=savedAddr;
+    await refresh();
+  } catch(err) {
+    showAuth({setup_required:false,needs_login:false});
+    document.querySelector("#auth-status").textContent=`Không thể đọc phiên đăng nhập: ${err}`;
+  }
+}
+document.querySelector("#auth-form").addEventListener("submit",async e=>{
+  e.preventDefault();catalogApp.hidden=true;
+  const f=new FormData(e.currentTarget),pin=f.get("pin")||"";
+  try {
+    if(authSetup&&(!pin||pin!==f.get("pinConfirm")))throw new Error("Nhập PIN hai lần phải khớp nhau và không được để trống.");
+    await call("set_current_user",{name:f.get("name"),machineId:f.get("machineId"),role:authSetup?"director":f.get("role"),pin:pin||null});
+    await showRole(activeMachineRole);
+  } catch(err) {
+    document.querySelector("#auth-panel").hidden=false;
+    document.querySelector("#auth-status").textContent=`Lỗi: ${err}`;
+  } finally {
+    document.querySelector("#auth-pin").value="";
+    document.querySelector("#auth-pin-confirm").value="";
+  }
+});
+document.querySelector("#switch-user").addEventListener("click",async()=>{
+  catalogApp.hidden=true;
+  try{showAuth(await call("auth_status"));}catch(err){showAuth({setup_required:false});document.querySelector("#auth-status").textContent=`Lỗi: ${err}`;}
+});
 async function refreshSync(role=localStorage.getItem("wise-role")) {
   const s=await call("sync_status",{role});
   document.querySelector("#sync-summary").textContent=`${s.role==="server"?"Máy chủ":"Máy trạm"} · chưa đồng bộ: ${s.pending} phiếu · xung đột: ${s.conflicts} phiếu · đồng bộ thành công lần cuối: ${s.last_success_at?new Date(s.last_success_at*1000).toLocaleString("vi-VN"):"chưa có"} · tồn cập nhật lúc: ${s.stock_snapshot_at?new Date(s.stock_snapshot_at*1000).toLocaleString("vi-VN"):"chưa có"}`;

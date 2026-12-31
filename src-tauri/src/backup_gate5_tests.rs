@@ -6,6 +6,7 @@ use std::net::TcpListener;
 fn fixture(name: &str) -> (Connection, PathBuf) {
     let dir = tests::tempdir(name);
     let db = Connection::open(dir.join("live.sqlite3")).unwrap();
+    g::set_current_user(&db,"Local director","director","local",Some("2468")).unwrap();
     for migrate in [g::migrate, catalog::migrate, purchasing::migrate, sales::migrate,
         sync::migrate, transfers::migrate, ledgers::migrate, stocktake::migrate, super::migrate] {
         migrate(&db).unwrap();
@@ -15,6 +16,33 @@ fn fixture(name: &str) -> (Connection, PathBuf) {
     configure(&db, dir.to_str().unwrap(), 60, 20).unwrap();
     (db, dir)
 }
+
+#[test]
+fn item9_restore_legacy_sha_snapshot_keeps_current_argon2_pin_and_closed_session() {
+    use sha2::{Digest, Sha256};
+    let (mut db, _) = fixture("item9-old-pin");
+    let salt = vec![7u8; 16];
+    let mut sha = Sha256::new(); sha.update(&salt); sha.update(b"1234");
+    db.execute("UPDATE app_users SET director_pin_hash=?1,director_pin_salt=?2 WHERE name='Local director'", params![sha.finalize().to_vec(),salt]).unwrap();
+    // A real pre-item9 snapshot has neither PHC storage nor the new login principal.
+    db.execute_batch("DROP TABLE local_session;
+        CREATE TABLE local_session(id INTEGER PRIMARY KEY CHECK(id=1),needs_login INTEGER NOT NULL CHECK(needs_login IN(0,1)));
+        INSERT INTO local_session VALUES(1,0);").unwrap();
+    let old = backup_now(&db, 800).unwrap();
+    login(&db, "1234");
+    g::set_director_pin(&db, "Local director", "local", "5678").unwrap();
+    let current: Vec<u8> = db.query_row("SELECT director_pin_hash FROM app_users WHERE name='Local director'", [], |r| r.get(0)).unwrap();
+    assert!(current.starts_with(b"$argon2id$"));
+    restore(&mut db, &old.path, None, 801).unwrap();
+    let retained: Vec<u8> = db.query_row("SELECT director_pin_hash FROM app_users WHERE name='Local director'", [], |r| r.get(0)).unwrap();
+    assert_eq!(retained, current);
+    assert!(g::current_actor(&db).unwrap_err().to_string().contains("đăng nhập lại"));
+    assert!(g::set_current_user(&db, "Local director", "director", "local", Some("1234")).is_err());
+    assert!(g::set_current_user(&db, "Giám đốc mới giả", "director", "FAKE", Some("1234")).is_err());
+    login(&db, "5678");
+    assert!(g::require_director(&db).is_ok());
+}
+
 fn login(db: &Connection, pin: &str) {
     g::set_current_user(db, "Local director", "director", "local", Some(pin)).unwrap();
 }

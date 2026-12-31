@@ -5,7 +5,7 @@ use serde_json::json;
 use std::{net::TcpListener, sync::{Arc, atomic::{AtomicBool, Ordering}}, time::Duration};
 
 fn fixture(device: &str) -> (Connection,i64,i64,i64,i64) {
-    let mut db=Connection::open_in_memory().unwrap();
+    let mut db=Connection::open_in_memory().unwrap();crate::governance::set_current_user(&db,"Local director","director","local",Some("2468")).unwrap();
     catalog::migrate(&db).unwrap(); purchasing::migrate(&db).unwrap(); sales::migrate(&db).unwrap(); migrate(&db).unwrap();
     db.execute("UPDATE sync_state SET value=?1 WHERE key='device_id'",[device]).unwrap();
     let w=catalog::save_warehouse(&db,None,"W","Kho thử").unwrap();

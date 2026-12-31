@@ -3,7 +3,7 @@ use super::*;
 use crate::{catalog, ledgers, purchasing, reports, sales, transfers};
 
 fn fixture() -> (Connection, i64, i64, i64, i64, String) {
-    let mut db = Connection::open_in_memory().unwrap();
+    let mut db = Connection::open_in_memory().unwrap();crate::governance::set_current_user(&db,"Local director","director","local",Some("2468")).unwrap();
     catalog::migrate(&db).unwrap();
     purchasing::migrate(&db).unwrap();
     sales::migrate(&db).unwrap();

@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use serde_json::{json,Value};
 use wise_lib::{catalog,governance,ledgers,purchasing,sales,stocktake,sync,transfers};
 fn fixture(device:&str)->(Connection,i64,i64,i64){
-    let mut d=Connection::open_in_memory().unwrap();
+    let mut d=Connection::open_in_memory().unwrap();wise_lib::governance::set_current_user(&d,"Local director","director","local",Some("2468")).unwrap();
     for m in [governance::migrate,catalog::migrate,purchasing::migrate,sales::migrate,sync::migrate,transfers::migrate,ledgers::migrate,stocktake::migrate]{m(&d).unwrap();}
     d.execute("UPDATE sync_state SET value=?1 WHERE key='device_id'",[device]).unwrap();
     let w=catalog::save_warehouse(&d,None,"FAKE-W","Kho giả").unwrap();

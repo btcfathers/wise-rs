@@ -145,7 +145,8 @@ business data, credentials or server addresses may ever be committed.
   base unit.
 - Dry-run validates every row and performs no write. A real import inserts
   valid rows independently and reports invalid rows. Repeating the exact typed
-  CSV is a no-op (`already_imported=true`, `imported_rows=0`). For `products`,
+  CSV with all rows already posted is a no-op (`already_imported=true`,
+  `imported_rows=0`); incomplete debt files retry their failed sources. For `products`,
   `customers` and `suppliers`, idempotency remains the exact typed file hash;
   existing business-code collisions are row errors, except the intentional
   customer-code-0 mapping to `WALK-IN`.
@@ -168,8 +169,14 @@ business data, credentials or server addresses may ever be committed.
   different party, amount or date is a conflict (`xung đột`) naming the source.
   Nothing overwrites the original entry. Within a file, the first valid
   occurrence wins, later identical occurrences are skipped and conflicting
-  occurrences are row errors. Other valid rows still import. The exact-file
-  hash shortcut remains, and `import_key` is retained only for traceability.
+  occurrences are row errors. Other valid rows still import. Debt files are
+  always classified by source, including when their exact typed hash already
+  exists. `import_key` and the batch hash are retained for traceability.
+  Retrying a partial file after adding a missing party or fixing a transient
+  insert failure inserts only previously unsuccessful sources. Batch
+  `imported_rows` accumulates successful inserts without changing prior
+  opening entries. Unresolved rows remain explicit errors on every retry;
+  such a batch never reports `already_imported=true`.
 - `ImportReport` fields stay unchanged. For debts, `accepted_rows` counts
   newly importable rows, `skipped_rows` counts identical duplicates, and
   `errors` contains invalid/conflicting rows. A dry-run classifies against
@@ -177,8 +184,9 @@ business data, credentials or server addresses may ever be committed.
   and always has `imported_rows=0`. In a real import, `imported_rows` counts
   successful inserts; insert-time failures additionally increment
   `skipped_rows` and appear in `errors`, without reducing `accepted_rows`.
-  The exact-file shortcut returns zero accepted/imported rows and counts all
-  file rows as skipped, preserving the existing batch behaviour.
+  A completed repeated debt file returns zero accepted/imported rows, counts
+  identical sources as skipped and reports `already_imported=true` only if
+  it has no errors. The exact-file shortcut for catalogue/party files remains.
 - Legacy stock and stock-value columns are not accepted by the import API.
   Opening stock is created only by a physical stocktake line containing
   warehouse, product, counted quantity and most-recent purchase unit cost.
@@ -422,6 +430,35 @@ business data, credentials or server addresses may ever be committed.
   until reopened. The period write and audit are one transaction; both audit
   actions include `from_ts`/`to_ts`. Request, approval, rejection and direct
   correction audit rows retain the acting user's name, role and machine.
+
+#### Noon audit: server-owned period state (2026-12-31)
+
+- Once paired (a device token is stored), a client cannot close or reopen
+  periods, including under a local director profile. The server remains the
+  authority. Unpaired standalone installations retain local director control.
+  Existing local period rows and audit history are preserved after pairing;
+  client document guards use the last complete server period snapshot.
+- Authenticated pull includes all server period keys, ranges and open/closed
+  states in the same materialized, paged snapshot as stock. A completeness
+  marker also represents an empty set of periods. The client replaces only
+  its period cache, atomically with the stock/customer snapshot, after all
+  pages arrive. A missing marker requires a server update; a missing marker,
+  malformed period or failed pull never clears cached locks or claims a new
+  successful snapshot. Reopening becomes effective on the next complete pull.
+- Offline clients enforce their cached locks. Documents created before a
+  server lock is known remain provisional. On reconnect, the server rechecks
+  its current locks before posting. A locked-period rejection is an
+  unaccepted conflict acknowledgement: the original local document, printed
+  number, payload, append-only entries and outbox evidence are preserved.
+  The outbox moves to `conflict`, retaining the Vietnamese rejection reason;
+  automatic retries, including after reopening, do not post that document.
+- The sync panel shows conflict count, rejected printed numbers and reasons,
+  including when a subsequent pull fails. It explicitly labels retained
+  offline stock/debt effects provisional and awaiting reconciliation. A sync
+  with conflicts never displays unconditional success. This audit does not
+  add an automatic correction or a locked-period conflict-resolution command;
+  reconciliation must preserve the original and use authorized open-period
+  corrections. Existing payment-conflict resolution remains unchanged.
 
 ## 7. Reports
 

@@ -1,0 +1,25 @@
+   Compiling wise v0.1.0 (/Users/thiengbp/Projects/wise-rs-new/src-tauri)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.51s
+     Running unittests src/lib.rs (target/debug/build/wise/2e301397aa362cff/out/wise_lib-2e301397aa362cff)
+
+running 6 tests
+test sync::noon_audit_tests::noon_audit_insert_failure_can_retry_same_debt_file ... ok
+test sync::noon_audit_tests::noon_audit_partial_debt_file_retries_only_failed_sources ... ok
+test sync::noon_audit_tests::noon_audit_paired_director_cannot_change_period_authority ... ok
+test sync::noon_audit_tests::noon_audit_invalid_period_snapshot_rolls_back_lock_and_stock_together ... ok
+test sync::noon_audit_tests::noon_audit_server_period_close_and_reopen_reach_client ... ok
+test sync::noon_audit_tests::noon_audit_offline_sale_rejected_on_reconnect_is_visible_conflict_with_evidence ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 156 filtered out; finished in 0.21s
+
+     Running unittests src/main.rs (target/debug/build/wise/0621c97cb57d0dc1/out/wise-0621c97cb57d0dc1)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/item6.rs (target/debug/build/wise/27a5771159e77f48/out/item6-27a5771159e77f48)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 18 filtered out; finished in 0.00s

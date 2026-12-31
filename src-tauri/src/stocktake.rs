@@ -225,7 +225,12 @@ fn import_debts(db: &mut Connection, kind: &str, csv: &str, rows: Vec<Vec<String
             Err(e) => { savepoint.rollback()?; report.skipped_rows += 1; report.errors.push(ImportRowError { row, message: e.to_string() }); }
         }
     }
-    tx.execute("INSERT INTO legacy_import_batches(batch_key,import_type,csv_sha256,imported_at,imported_rows) VALUES(?1,?2,?3,?4,?5)",
+    report.already_imported = report.accepted_rows == 0 && report.errors.is_empty()
+        && tx.query_row("SELECT EXISTS(SELECT 1 FROM legacy_import_batches WHERE batch_key=?1)", [&batch_key], |r| r.get::<_, bool>(0))?;
+    // A file hash is traceability, not proof that every source was posted.
+    // Keep prior successful rows and retry only sources absent from the ledger.
+    tx.execute("INSERT INTO legacy_import_batches(batch_key,import_type,csv_sha256,imported_at,imported_rows) VALUES(?1,?2,?3,?4,?5)
+        ON CONFLICT(batch_key) DO UPDATE SET imported_rows=legacy_import_batches.imported_rows+excluded.imported_rows",
         params![batch_key,kind,sha256(csv),now,report.imported_rows])?;
     tx.commit()?;
     Ok(report)
@@ -244,11 +249,11 @@ pub fn import_legacy_csv(db: &mut Connection, kind: &str, csv: &str, dry_run: bo
         return Err(error(format!("Tiêu đề CSV phải là: {}.", headers_expected.join(","))));
     }
     let batch_key=format!("{kind}:{}",sha256(csv));
-    if !dry_run && db.query_row::<Option<i64>,_,_>("SELECT imported_rows FROM legacy_import_batches WHERE batch_key=?1", [&batch_key], |r| r.get(0)).optional()?.is_some() {
-        return Ok(ImportReport{batch_key,dry_run:false,total_rows:rows.len(),accepted_rows:0,imported_rows:0,skipped_rows:rows.len(),already_imported:true,errors:Vec::new()});
-    }
     if matches!(kind, "customer_debts" | "supplier_debts") {
         return import_debts(db, kind, csv, rows, batch_key, dry_run, now);
+    }
+    if !dry_run && db.query_row::<Option<i64>,_,_>("SELECT imported_rows FROM legacy_import_batches WHERE batch_key=?1", [&batch_key], |r| r.get(0)).optional()?.is_some() {
+        return Ok(ImportReport{batch_key,dry_run:false,total_rows:rows.len(),accepted_rows:0,imported_rows:0,skipped_rows:rows.len(),already_imported:true,errors:Vec::new()});
     }
     let mut errors=Vec::new(); let mut valid=Vec::new(); let mut seen=std::collections::HashSet::new();
     for (index,row) in rows.iter().enumerate() { let row_no=index+2; let get=|i:usize|row.get(i).map(|s|s.trim()).unwrap_or(""); let raw_code=get(0); let code=if kind=="customers" && raw_code=="0" {"WALK-IN"} else {raw_code};

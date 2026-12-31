@@ -1,0 +1,48 @@
+   Compiling wise v0.1.0 (/Users/thiengbp/Projects/wise-rs-new/src-tauri)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.69s
+     Running unittests src/lib.rs (target/debug/build/wise/2e301397aa362cff/out/wise_lib-2e301397aa362cff)
+
+running 6 tests
+
+thread 'sync::noon_audit_tests::noon_audit_insert_failure_can_retry_same_debt_file' (3312660) panicked at src-tauri/src/noon_audit_tests.rs:69:5:
+assertion `left == right` failed
+  left: (0, 2, 0)
+ right: (1, 1, 0)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread 'sync::noon_audit_tests::noon_audit_partial_debt_file_retries_only_failed_sources' (3312664) panicked at src-tauri/src/noon_audit_tests.rs:36:9:
+an incomplete batch is not imported
+test sync::noon_audit_tests::noon_audit_insert_failure_can_retry_same_debt_file ... FAILED
+test sync::noon_audit_tests::noon_audit_partial_debt_file_retries_only_failed_sources ... FAILED
+
+thread 'sync::noon_audit_tests::noon_audit_paired_director_cannot_change_period_authority' (3312663) panicked at src-tauri/src/noon_audit_tests.rs:119:60:
+called `Result::unwrap_err()` on an `Ok` value: ()
+test sync::noon_audit_tests::noon_audit_paired_director_cannot_change_period_authority ... FAILED
+
+thread 'sync::noon_audit_tests::noon_audit_server_period_close_and_reopen_reach_client' (3312665) panicked at src-tauri/src/noon_audit_tests.rs:105:54:
+called `Result::unwrap_err()` on an `Ok` value: 1
+
+thread 'sync::noon_audit_tests::noon_audit_invalid_period_snapshot_rolls_back_lock_and_stock_together' (3312661) panicked at src-tauri/src/noon_audit_tests.rs:192:5:
+assertion failed: can_post(&mut client, "fake-still-closed", 10).is_err()
+test sync::noon_audit_tests::noon_audit_server_period_close_and_reopen_reach_client ... FAILED
+test sync::noon_audit_tests::noon_audit_invalid_period_snapshot_rolls_back_lock_and_stock_together ... FAILED
+
+thread 'sync::noon_audit_tests::noon_audit_offline_sale_rejected_on_reconnect_is_visible_conflict_with_evidence' (3312662) panicked at src-tauri/src/noon_audit_tests.rs:162:5:
+assertion `left == right` failed
+  left: (1, 0)
+ right: (0, 1)
+test sync::noon_audit_tests::noon_audit_offline_sale_rejected_on_reconnect_is_visible_conflict_with_evidence ... FAILED
+
+failures:
+
+failures:
+    sync::noon_audit_tests::noon_audit_insert_failure_can_retry_same_debt_file
+    sync::noon_audit_tests::noon_audit_invalid_period_snapshot_rolls_back_lock_and_stock_together
+    sync::noon_audit_tests::noon_audit_offline_sale_rejected_on_reconnect_is_visible_conflict_with_evidence
+    sync::noon_audit_tests::noon_audit_paired_director_cannot_change_period_authority
+    sync::noon_audit_tests::noon_audit_partial_debt_file_retries_only_failed_sources
+    sync::noon_audit_tests::noon_audit_server_period_close_and_reopen_reach_client
+
+test result: FAILED. 0 passed; 6 failed; 0 ignored; 0 measured; 156 filtered out; finished in 0.17s
+
+error: test failed, to rerun pass `--lib`

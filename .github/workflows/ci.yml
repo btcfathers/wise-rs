@@ -35,6 +35,11 @@ jobs:
           targets: ${{ matrix.target }}
       - name: Test workspace
         run: cargo test --workspace
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test sync UI
+        run: node --test ui/sync.test.cjs
       - name: Build desktop app
         run: cargo build --release --package wise --target ${{ matrix.target }}
       - name: Build installer bundle

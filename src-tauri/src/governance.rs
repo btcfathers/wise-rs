@@ -51,6 +51,12 @@ fn schema_sql() -> &'static str {
         reopened_at INTEGER,
         reopened_by INTEGER REFERENCES app_users(id)
     );
+    CREATE TABLE IF NOT EXISTS sync_period_closures(
+        period_key TEXT PRIMARY KEY,
+        from_ts INTEGER NOT NULL,
+        to_ts INTEGER NOT NULL CHECK(to_ts>from_ts),
+        status TEXT NOT NULL CHECK(status IN('closed','open'))
+    );
     CREATE TABLE IF NOT EXISTS cancellation_requests(
         id INTEGER PRIMARY KEY,
         document_type TEXT NOT NULL,
@@ -241,7 +247,8 @@ pub fn require_director_tx(tx: &Transaction<'_>) -> rusqlite::Result<Actor> {
 
 pub fn guard_document_time_tx(tx: &Transaction<'_>, document_time: i64) -> rusqlite::Result<()> {
     migrate_tx(tx)?;
-    let closed: Option<String> = tx.query_row("SELECT period_key FROM period_closures WHERE status='closed' AND ?1>=from_ts AND ?1<to_ts LIMIT 1", [document_time], |r| r.get(0)).optional()?;
+    let table = if paired_client(tx)? { "sync_period_closures" } else { "period_closures" };
+    let closed: Option<String> = tx.query_row(&format!("SELECT period_key FROM {table} WHERE status='closed' AND ?1>=from_ts AND ?1<to_ts LIMIT 1"), [document_time], |r| r.get(0)).optional()?;
     if let Some(period) = closed { return Err(rusqlite::Error::InvalidParameterName(format!("Kỳ {period} đã khóa; không thể ghi hoặc hủy phiếu trong kỳ."))); }
     Ok(())
 }
@@ -343,9 +350,16 @@ pub fn decide_cancellation(db: &mut Connection, request_id: i64, approve: bool, 
     tx.commit()
 }
 
+fn paired_client(db: &Connection) -> rusqlite::Result<bool> {
+    let has_sync: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_state')", [], |r| r.get(0))?;
+    if !has_sync { return Ok(false); }
+    db.query_row("SELECT EXISTS(SELECT 1 FROM sync_state WHERE key='device_token')", [], |r| r.get(0))
+}
+
 pub fn close_period(db: &Connection, period_key: &str, from_ts: i64, to_ts: i64) -> rusqlite::Result<()> {
     let tx=db.unchecked_transaction()?;
     let actor=require_director_tx(&tx)?;
+    if paired_client(&tx)? { return Err(invalid("Chỉ máy chủ được khóa hoặc mở kỳ; máy trạm nhận trạng thái khi đồng bộ.")); }
     if to_ts<=from_ts {return Err(invalid("Khoảng kỳ không hợp lệ."))}
     let conflicting:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM period_closures WHERE period_key=?1 AND status='closed' AND (from_ts!=?2 OR to_ts!=?3))",params![period_key,from_ts,to_ts],|r|r.get(0))?;
     if conflicting {return Err(invalid("Kỳ đã khóa với khoảng ngày khác; phải mở kỳ trước."))}
@@ -357,6 +371,7 @@ pub fn close_period(db: &Connection, period_key: &str, from_ts: i64, to_ts: i64)
 pub fn reopen_period(db: &Connection, period_key: &str) -> rusqlite::Result<()> {
     let tx=db.unchecked_transaction()?;
     let actor=require_director_tx(&tx)?;
+    if paired_client(&tx)? { return Err(invalid("Chỉ máy chủ được khóa hoặc mở kỳ; máy trạm nhận trạng thái khi đồng bộ.")); }
     let range:Option<(i64,i64)>=tx.query_row("SELECT from_ts,to_ts FROM period_closures WHERE period_key=?1 AND status='closed'",[period_key],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
     let (from_ts,to_ts)=range.ok_or_else(||invalid("Kỳ không tồn tại hoặc đã mở."))?;
     tx.execute("UPDATE period_closures SET status='open',reopened_at=unixepoch(),reopened_by=?1 WHERE period_key=?2",params![actor.id,period_key])?;

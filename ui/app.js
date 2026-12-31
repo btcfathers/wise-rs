@@ -18,7 +18,8 @@ function showRole(role) {
 }
 async function refreshSync(role=localStorage.getItem("wise-role")) {
   const s=await call("sync_status",{role});
-  document.querySelector("#sync-summary").textContent=`${s.role==="server"?"Máy chủ":"Máy trạm"} · chưa đồng bộ: ${s.pending} phiếu · đồng bộ thành công lần cuối: ${s.last_success_at?new Date(s.last_success_at*1000).toLocaleString("vi-VN"):"chưa có"} · tồn cập nhật lúc: ${s.stock_snapshot_at?new Date(s.stock_snapshot_at*1000).toLocaleString("vi-VN"):"chưa có"}`;
+  document.querySelector("#sync-summary").textContent=`${s.role==="server"?"Máy chủ":"Máy trạm"} · chưa đồng bộ: ${s.pending} phiếu · xung đột: ${s.conflicts} phiếu · đồng bộ thành công lần cuối: ${s.last_success_at?new Date(s.last_success_at*1000).toLocaleString("vi-VN"):"chưa có"} · tồn cập nhật lúc: ${s.stock_snapshot_at?new Date(s.stock_snapshot_at*1000).toLocaleString("vi-VN"):"chưa có"}`;
+  document.querySelector("#sync-conflict-list").innerHTML=(s.rejected_documents??[]).map(d=>`<article><b>${esc(d.printed_number)}</b> · ${esc(d.reason)}<p>Chứng từ được giữ nguyên để đối soát với máy chủ. Tồn kho và công nợ trên máy trạm còn tạm tính; phiếu chưa được máy chủ ghi sổ.</p></article>`).join("");
   const rows=await call("negative_stock_list");
   document.querySelector("#negative-stock-summary").textContent=rows.length?`Có ${rows.length} mặt hàng/kho tồn âm cần đối soát.`:"Không có mặt hàng/kho tồn âm đã đồng bộ.";
   document.querySelector("#negative-stock-list").innerHTML=rows.map(x=>`<article>${esc(x.product_code)} · ${esc(x.product_name)} · kho ${esc(x.warehouse_code)} · ${x.quantity_milli.toLocaleString("vi-VN")} milli</article>`).join("");
@@ -29,7 +30,7 @@ function warehouseOptions(select, emptyLabel, selected = "") {
   const current = warehouses.find(w => String(w.id) === String(selected));
   select.innerHTML = `<option value="">${esc(emptyLabel)}</option>` + warehouses.filter(w => !w.retired || w.id === current?.id).map(w => `<option value="${w.id}" ${String(w.id)===String(selected)?"selected":""}>${esc(w.code)} · ${esc(w.name)}${w.retired?" · Đã ngừng dùng":""}</option>`).join("");
 }
-document.querySelector("#sync-now")?.addEventListener("click",async()=>{try{const addr=document.querySelector("#sync-server-addr").value.trim();if(!addr)throw new Error("Hãy nhập địa chỉ máy chủ trên mạng Tailscale.");localStorage.setItem("wise-sync-addr",addr);await call("sync_now_command",{serverAddr:addr});showMessage("Đã đồng bộ với máy chủ.");await refreshSync();}catch(err){showError(err);}});
+document.querySelector("#sync-now")?.addEventListener("click",async()=>{try{const addr=document.querySelector("#sync-server-addr").value.trim();if(!addr)throw new Error("Hãy nhập địa chỉ máy chủ trên mạng Tailscale.");localStorage.setItem("wise-sync-addr",addr);const result=await call("sync_now_command",{serverAddr:addr});if(result.conflicts>0){showError(`Có ${result.conflicts} phiếu xung đột cần đối soát với máy chủ; chứng từ được giữ nguyên.`);}else{showMessage("Đã đồng bộ với máy chủ.");}await refreshSync();}catch(err){showError(err);try{await refreshSync();}catch{ /* Keep the original sync error visible. */ }}});
 document.querySelector("#sync-serve")?.addEventListener("click",async()=>{try{const addr=document.querySelector("#sync-server-addr").value.trim();if(!addr)throw new Error("Hãy nhập địa chỉ máy chủ trên mạng Tailscale.");localStorage.setItem("wise-sync-addr",addr);const bound=await call("start_sync_server",{serverAddr:addr});showMessage(`Máy chủ đồng bộ đang nghe tại ${bound}.`);}catch(err){showError(err);}});
 async function refresh() {
   [warehouses, groups, products, suppliers] = await Promise.all([call("list_warehouses"),call("list_groups"),call("list_products"),call("list_suppliers")]);

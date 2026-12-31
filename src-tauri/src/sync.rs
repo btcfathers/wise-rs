@@ -15,6 +15,10 @@ pub const MIN_SUPPORTED_PROTOCOL_VERSION: i64 = PROTOCOL_VERSION - 1;
 #[path = "sync_item4supp_tests.rs"]
 mod item4supp_tests;
 
+#[cfg(test)]
+#[path = "noon_audit_tests.rs"]
+mod noon_audit_tests;
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Envelope {
     pub protocol_version: i64,
@@ -37,9 +41,20 @@ pub struct QueuedDocument {
 pub struct SyncStatus {
     pub pending: i64,
     pub conflicts: i64,
+    pub rejected_documents: Vec<RejectedDocument>,
     pub last_success_at: Option<i64>,
     pub stock_snapshot_at: Option<i64>,
     pub role: String,
+}
+
+/// Rejected envelopes remain in the outbox with their original printable identity.
+#[derive(Clone, Debug, Serialize)]
+pub struct RejectedDocument {
+    pub global_id: String,
+    pub printed_number: String,
+    pub document_type: String,
+    pub document_time: i64,
+    pub reason: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -138,7 +153,15 @@ pub fn confirm_warehouse(db:&Connection, global_id:&str)->rusqlite::Result<()> {
 
 pub fn validate_version(version:i64)->Result<(),String>{if version>PROTOCOL_VERSION{Err("Máy chủ hoặc máy khách cần cập nhật để đồng bộ phiếu.".into())}else if version<MIN_SUPPORTED_PROTOCOL_VERSION{Err("Phiên bản giao thức đồng bộ này đã quá cũ; hãy cập nhật ứng dụng.".into())}else{Ok(())}}
 
-pub fn status(db:&Connection,role:&str)->rusqlite::Result<SyncStatus>{let pending:i64=db.query_row("SELECT COUNT(*) FROM sync_outbox WHERE status IN('pending','sent','failed')",[],|r|r.get(0))?;let get=|key:&str|db.query_row("SELECT value FROM sync_state WHERE key=?1",[key],|r|r.get::<_,String>(0)).optional().map(|x|x.and_then(|v|v.parse().ok()));Ok(SyncStatus{pending,conflicts:db.query_row("SELECT COUNT(*) FROM (SELECT global_id FROM sync_conflicts WHERE status='pending' UNION SELECT global_id FROM sync_outbox WHERE status='conflict')",[],|r|r.get(0))?,last_success_at:get("last_success_at")?,stock_snapshot_at:get("stock_snapshot_at")?,role:role.into()})}
+pub fn status(db:&Connection,role:&str)->rusqlite::Result<SyncStatus> {
+    let pending = db.query_row("SELECT COUNT(*) FROM sync_outbox WHERE status IN('pending','sent','failed')", [], |r| r.get(0))?;
+    let get = |key:&str| db.query_row("SELECT value FROM sync_state WHERE key=?1", [key], |r| r.get::<_,String>(0)).optional().map(|x| x.and_then(|v| v.parse().ok()));
+    let mut stmt = db.prepare("SELECT o.global_id,o.printed_number,o.document_type,o.document_time,COALESCE(o.last_error,'Máy chủ từ chối phiếu.') FROM sync_outbox o WHERE o.status='conflict' AND NOT EXISTS(SELECT 1 FROM sync_conflicts c WHERE c.global_id=o.global_id) ORDER BY o.created_at,o.printed_number")?;
+    let rejected_documents = stmt.query_map([], |r| Ok(RejectedDocument { global_id:r.get(0)?, printed_number:r.get(1)?, document_type:r.get(2)?, document_time:r.get(3)?, reason:r.get(4)? }))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(SyncStatus { pending, rejected_documents,
+        conflicts:db.query_row("SELECT COUNT(*) FROM (SELECT global_id FROM sync_conflicts WHERE status='pending' UNION SELECT global_id FROM sync_outbox WHERE status='conflict')", [], |r| r.get(0))?,
+        last_success_at:get("last_success_at")?, stock_snapshot_at:get("stock_snapshot_at")?, role:role.into() })
+}
 
 pub fn negative_stock(db:&Connection)->rusqlite::Result<Vec<NegativeStock>>{let mut s=db.prepare("SELECT p.code,p.name,w.code,w.name,b.quantity FROM stock_balances b JOIN products p ON p.id=b.product_id JOIN warehouses w ON w.id=b.warehouse_id WHERE b.quantity<0 ORDER BY p.code,w.code")?;let rows=s.query_map([],|r|Ok(NegativeStock{product_code:r.get(0)?,product_name:r.get(1)?,warehouse_code:r.get(2)?,warehouse_name:r.get(3)?,quantity_milli:r.get(4)?}))?.collect();rows}
 
@@ -177,7 +200,8 @@ pub fn apply_push(db:&mut Connection,request:&PushRequest,now:i64)->rusqlite::Re
                 }else{None};
                 Ack{global_id:doc.global_id.clone(),accepted:true,already_present:dupe,reason,warehouse_confirmation:conf,conflict,conflict_detail}
             },
-            Err(e)=>Ack{global_id:doc.global_id.clone(),accepted:false,already_present:false,reason:Some(error_vi(&e)),warehouse_confirmation:None,conflict:false,conflict_detail:None},
+            Err(e)=>Ack{global_id:doc.global_id.clone(),accepted:false,already_present:false,reason:Some(error_vi(&e)),warehouse_confirmation:None,
+                conflict:matches!(&e, rusqlite::Error::InvalidParameterName(message) if message.starts_with("Kỳ ") && message.contains("đã khóa")),conflict_detail:None},
         };acks.push(ack);
     }
     recompute_cost_adjustments(db)?;Ok(PushResponse{protocol_version:PROTOCOL_VERSION,acks})
@@ -442,7 +466,7 @@ fn send_batch(db:&Connection,addr:SocketAddr,req:&PushRequest)->Result<(),String
     let tx=db.unchecked_transaction().map_err(|e|error_vi(&e))?;
     for ack in resp.acks {
         if !req.documents.iter().any(|d|d.global_id==ack.global_id){return Err("Máy chủ trả xác nhận sai phiếu.".into())}
-        if ack.accepted {
+        if ack.accepted || ack.conflict {
             if ack.conflict {
                 if let Some(detail)=&ack.conflict_detail {save_conflict(&tx,detail).map_err(|e|error_vi(&e))?;}
                 tx.execute("UPDATE sync_outbox SET status='conflict',last_error=?1 WHERE global_id=?2",params![ack.reason,ack.global_id]).map_err(|e|error_vi(&e))?;
@@ -1146,7 +1170,7 @@ pub struct PullPage {
 }
 /// Materialize one consistent snapshot for the authenticated device before paging it.
 pub fn apply_pull(db:&Connection,request:&PullRequest,now:i64)->rusqlite::Result<PullPage> {
-    migrate(db)?;crate::ledgers::migrate(db)?;
+    migrate(db)?;crate::ledgers::migrate(db)?;crate::governance::migrate(db)?;
     bound_actor(db,&request.device_id,&request.token,&request.user_name,&request.user_role)?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS sync_pull_sessions(device_id TEXT PRIMARY KEY,snapshot_id TEXT NOT NULL,snapshot_at INTEGER NOT NULL)")?;
     let tx=db.unchecked_transaction()?;
@@ -1157,6 +1181,9 @@ pub fn apply_pull(db:&Connection,request:&PullRequest,now:i64)->rusqlite::Result
         tx.execute("INSERT INTO sync_pull_sessions VALUES(?1,?2,?3) ON CONFLICT(device_id) DO UPDATE SET snapshot_id=excluded.snapshot_id,snapshot_at=excluded.snapshot_at",params![request.device_id,id,now])?;
         let snapshot=pull_snapshot(&tx,now)?;
         let mut rows=Vec::new();
+        let mut periods=tx.prepare("SELECT period_key,from_ts,to_ts,status FROM period_closures ORDER BY period_key")?;
+        let states=periods.query_map([],|r|Ok(serde_json::json!({"period_key":r.get::<_,String>(0)?,"from_ts":r.get::<_,i64>(1)?,"to_ts":r.get::<_,i64>(2)?,"status":r.get::<_,String>(3)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        for data in states { rows.push(serde_json::json!({"kind":"period","data":data})); }
         for s in snapshot.stock {rows.push(serde_json::json!({"kind":"stock","data":s}));}
         for n in snapshot.negative_stock {rows.push(serde_json::json!({"kind":"negative","data":n}));}
         for (g,c) in snapshot.confirmations {
@@ -1167,6 +1194,10 @@ pub fn apply_pull(db:&Connection,request:&PullRequest,now:i64)->rusqlite::Result
         for c in crate::sales::customers(&tx)? {
             rows.push(serde_json::json!({"kind":"customer","data":{"code":c.code,"receivable":c.receivable,"refund":crate::ledgers::customer_refund_payable(&tx,c.id)?}}));
         }
+        // Mark completeness even with no periods, without adding a paging row
+        // when ordinary snapshot data already exists.
+        if rows.is_empty() { rows.push(serde_json::json!({"kind":"period_snapshot","data":{}})); }
+        else { rows[0]["period_snapshot"]=serde_json::json!(true); }
         for (index,row) in rows.iter().enumerate() {
             tx.execute("INSERT INTO sync_pull_rows VALUES(?1,?2,?3,?4)",params![request.device_id,index as i64,now,row.to_string()])?;
         }
@@ -1189,10 +1220,24 @@ pub fn apply_pull(db:&Connection,request:&PullRequest,now:i64)->rusqlite::Result
 pub(crate) fn receive_snapshot(db:&mut Connection,rows:&[serde_json::Value],snapshot_at:i64)->rusqlite::Result<()> {
     let tx=db.transaction()?;
     tx.execute_batch("DELETE FROM sync_server_stock; DELETE FROM sync_negative_stock; DELETE FROM sync_stock_adjustments; DELETE FROM sync_customer_adjustments;")?;
+    let period_markers=rows.iter().filter(|r|r["kind"]=="period_snapshot" || r["period_snapshot"]==true).count();
+    if period_markers==0 { return Err(vi("Thiếu trạng thái kỳ; hãy cập nhật máy chủ trước khi đồng bộ.")); }
+    if period_markers>1 { return Err(vi("Ảnh chụp trạng thái kỳ không hợp lệ.")); }
+    // Replace only the cache, never local period/audit or document history.
+    tx.execute("DELETE FROM sync_period_closures", [])?;
     let mut customer_rows=Vec::new();
     for row in rows {
         let d=&row["data"];
         match row["kind"].as_str().unwrap_or("") {
+            "period_snapshot"=>{},
+            "period"=>{
+                if period_markers!=1 {return Err(vi("Thiếu trạng thái kỳ từ máy chủ."));}
+                let key=d["period_key"].as_str().filter(|s|!s.trim().is_empty()).ok_or_else(||vi("Mã kỳ không hợp lệ."))?;
+                let from=d["from_ts"].as_i64().ok_or_else(||vi("Ngày đầu kỳ không hợp lệ."))?;
+                let to=d["to_ts"].as_i64().ok_or_else(||vi("Ngày cuối kỳ không hợp lệ."))?;
+                let state=d["status"].as_str().ok_or_else(||vi("Trạng thái kỳ không hợp lệ."))?;
+                tx.execute("INSERT INTO sync_period_closures(period_key,from_ts,to_ts,status) VALUES(?1,?2,?3,?4)",params![key,from,to,state])?;
+            },
             "stock"=>{let s:StockSnapshot=serde_json::from_value(d.clone()).map_err(|_|rusqlite::Error::InvalidQuery)?;
                 tx.execute("INSERT INTO sync_server_stock VALUES(?1,?2,?3,?4)",params![s.product_code,s.warehouse_code,s.quantity_milli,s.value])?;},
             "negative"=>{let n:NegativeStock=serde_json::from_value(d.clone()).map_err(|_|rusqlite::Error::InvalidQuery)?;

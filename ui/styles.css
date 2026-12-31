@@ -80,3 +80,9 @@ body:has(.catalog-app:not([hidden])) { display: block; padding: 24px clamp(16px,
 .sale-card { align-items: flex-start !important; }
 .sale-card span { min-width: 100%; }
 @media (max-width: 700px) { .sales-grid { grid-template-columns: 1fr; } }
+
+#invoice-preview { width:100%; min-height:780px; border:1px solid #b9ceca; margin-top:12px; background:#fbf8ef; }
+
+#import-form { display:block; }
+.catalog-app textarea { display:block; width:100%; min-width:280px; font:inherit; padding:10px; }
+button:disabled { opacity:.5; cursor:default; }

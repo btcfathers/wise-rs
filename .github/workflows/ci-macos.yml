@@ -21,6 +21,9 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Test workspace
         run: cargo test --workspace
       - name: Build desktop app

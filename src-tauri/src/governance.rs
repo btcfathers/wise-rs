@@ -404,6 +404,15 @@ pub fn reopen_period(db: &Connection, period_key: &str) -> rusqlite::Result<()> 
     tx.commit()
 }
 
+/// The same source used by the document guard, without migrating or writing.
+pub fn period_status(db:&Connection)->rusqlite::Result<serde_json::Value> {
+    let paired=paired_client(db)?;
+    let table=if paired {"sync_period_closures"}else{"period_closures"};
+    let periods=db.prepare(&format!("SELECT period_key,from_ts,to_ts,status FROM {table} ORDER BY from_ts,period_key"))?.query_map([],|r|Ok(serde_json::json!({"period_key":r.get::<_,String>(0)?,"from_ts":r.get::<_,i64>(1)?,"to_ts":r.get::<_,i64>(2)?,"status":r.get::<_,String>(3)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let snapshot_at=if paired {db.query_row("SELECT value FROM sync_state WHERE key='stock_snapshot_at'",[],|r|r.get::<_,String>(0)).optional()?.and_then(|v|v.parse::<i64>().ok())}else{None};
+    Ok(serde_json::json!({"source":if paired {"server_cache"}else{"local_server"},"snapshot_at":snapshot_at,"periods":periods}))
+}
+
 pub fn list_audit(db: &Connection) -> rusqlite::Result<Vec<serde_json::Value>> {
     migrate(db)?;
     let mut s=db.prepare("SELECT actor_name,actor_role,machine_id,occurred_at,action,object_type,object_id,metadata_json FROM audit_log ORDER BY id")?;

@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, codex/gate5-restore-cancel, codex/gate5-refund-restore]
+    branches: [main, codex/gate5-restore-cancel, codex/gate5-refund-restore, codex/item13-invoice-ui]
   pull_request:
 
 jobs:
@@ -33,16 +33,16 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - name: Test workspace
-        run: cargo test --workspace
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Test workspace
+        run: cargo test --workspace
       - name: Test sync UI
         run: |
           node scripts/check-public-evidence.cjs --self-test
           node scripts/check-public-evidence.cjs
-          node --test ui/sync.test.cjs
+          node --test ui/sync.test.cjs ui/invoice.test.cjs ui/workflows.test.cjs
       - name: Build desktop app
         run: cargo build --release --package wise --target ${{ matrix.target }}
       - name: Build installer bundle

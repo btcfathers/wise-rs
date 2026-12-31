@@ -266,6 +266,8 @@ pub fn pull_snapshot(db:&Connection,now:i64)->rusqlite::Result<PullResponse>{let
 
 pub fn serve_once(listener:&TcpListener,db:&mut Connection)->std::io::Result<()> {
     let(mut stream,_)=listener.accept()?;
+    // Windows accepted sockets inherit the listener nonblocking mode.
+    stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(3)))?;stream.set_write_timeout(Some(Duration::from_secs(3)))?;
     let mut buf=Vec::new();let mut chunk=[0u8;8192];
     let (header_end,length,path)=loop {

@@ -265,6 +265,54 @@ pub fn lookup_serial(db:&Connection,serial:&str)->rusqlite::Result<Option<Warran
   assert_eq!(d.query_row("SELECT COUNT(*) FROM return_lines",[],|r|r.get::<_,i64>(0)).unwrap(),1);
   assert_eq!(d.query_row("SELECT COUNT(*) FROM customer_entries WHERE kind='reversal'",[],|r|r.get::<_,i64>(0)).unwrap(),1);
  }
+ #[test]
+ fn gate3_cancel_or_replace_sale_with_dependent_return_is_blocked() {
+  let (mut d, w, p, u, _) = gate3_db();
+  let (sale, line) = gate3_sale(&mut d, w, p, u, 0);
+  gate3_return(&mut d, "gate3-ret-before-cancel", 20, w, p, line, 20_000);
+  assert_eq!(purchasing::balance(&d, p, w).unwrap(), (20_000, 120_000));
+  assert!(sales::cancel_sale(&mut d, sale, 21).is_err(), "hủy phiếu gốc sau trả hàng phải bị chặn");
+  assert!(sales::replace_sale(&mut d, sale, 1, "retail", 22, 0, 0,
+   vec![sales::SaleInputLine{product_id:p, warehouse_id:w, unit_id:u, quantity_milli:1_000, unit_price:10_000}]).is_err(),
+   "thay thế phiếu gốc sau trả hàng phải bị chặn");
+  assert_eq!(purchasing::balance(&d, p, w).unwrap(), (20_000, 120_000), "tồn không được cộng thừa thành 120m");
+  assert_eq!(crate::ledgers::customer_balance(&d, 1).unwrap(), 800_000);
+  assert_eq!(sales::list_sales(&d).unwrap().into_iter().find(|s| s.id == sale).unwrap().status, "posted");
+ }
+
+ #[test]
+ fn gate3_refund_payable_follows_ledger_after_payment_cancellation() {
+  let (mut d, w, p, u, _) = gate3_db();
+  let (sale, line) = gate3_sale(&mut d, w, p, u, 0);
+  let payment = crate::ledgers::create_customer_payment(&mut d, "gate3-pay-full", sale, 11, 1_000_000).unwrap();
+  gate3_return(&mut d, "gate3-ret-refund", 20, w, p, line, 20_000);
+  assert_eq!(crate::ledgers::customer_balance(&d, 1).unwrap(), -200_000);
+  assert_eq!(crate::ledgers::customer_refund_payable(&d, 1).unwrap(), 200_000);
+  crate::ledgers::cancel_customer_payment(&mut d, payment).unwrap();
+  assert_eq!(crate::ledgers::customer_balance(&d, 1).unwrap(), 800_000, "hủy phiếu thu thì nợ phải thu lại 800k");
+  assert_eq!(crate::ledgers::customer_refund_payable(&d, 1).unwrap(), 0, "không còn phải hoàn khi đã thành nợ phải thu");
+ }
+
+ #[test]
+ fn gate3_reports_two_periods_and_surplus_return_reconcile_with_ledger() {
+  let (mut d, w, p, u, _) = gate3_db();
+  let (_sale, line) = gate3_sale(&mut d, w, p, u, 0);
+  gate3_return(&mut d, "gate3-ret-next-period", 150, w, p, line, 20_000);
+  create_return(&mut d, "gate3-surplus", 160, None, "surplus",
+   vec![ReturnLine{product_id:p, warehouse_id:w, quantity_milli:10_000, original_sale_line_id:None, damaged:false}]).unwrap();
+  let rows = crate::reports::revenue_by_product(&d, 100, 200).unwrap();
+  assert_eq!(rows.len(), 1, "kỳ chỉ có trả hàng vẫn phải có dòng báo cáo");
+  assert_eq!((rows[0].revenue, rows[0].returns, rows[0].net_revenue, rows[0].returned_quantity_milli),
+             (0, 200_000, -200_000, 30_000));
+  let industry = crate::reports::revenue_by_industry(&d, 100, 200).unwrap();
+  assert_eq!(industry.iter().map(|r| r.returns).sum::<i64>(), 200_000);
+  let profit = crate::ledgers::profit_for_period(&d, 100, 200).unwrap();
+  assert_eq!((profit.revenue, profit.returns, profit.cost_of_goods, profit.profit),
+             (0, 200_000, -120_000, -80_000), "hàng dư không gắn phiếu bán không được trừ giá vốn");
+  assert_eq!(rows.iter().map(|r| r.returns).sum::<i64>(), profit.returns, "tổng báo cáo khớp sổ lợi nhuận");
+  let first = crate::ledgers::profit_for_period(&d, 0, 100).unwrap();
+  assert_eq!((first.revenue, first.returns, first.cost_of_goods), (1_000_000, 0, 600_000));
+ }
 
 }
 

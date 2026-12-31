@@ -87,43 +87,61 @@ pub fn total_warehouse(
 }
 
 fn revenue_rows(db: &Connection, from: i64, to: i64, by_warehouse: bool) -> rusqlite::Result<Vec<RevenueRow>> {
-    let (id_expr, code_expr, name_expr, group_expr, group_join) = if by_warehouse {
-        ("l.warehouse_id", "w.code", "w.name", "l.warehouse_id", "JOIN warehouses w ON w.id=l.warehouse_id")
+    // Sales and returns are aggregated separately and merged, so a period with
+    // only returns (including surplus returns with no original sale line)
+    // still produces a row and totals reconcile with the profit ledger.
+    let (sale_key, sale_join) = if by_warehouse {
+        ("l.warehouse_id", "JOIN warehouses w ON w.id=l.warehouse_id")
     } else {
-        ("l.product_id", "p.code", "p.name", "l.product_id", "JOIN products p ON p.id=l.product_id")
+        ("l.product_id", "JOIN products p ON p.id=l.product_id")
     };
+    let sale_code = if by_warehouse { "w.code" } else { "p.code" };
+    let sale_name = if by_warehouse { "w.name" } else { "p.name" };
     // The dynamic fragments are fixed internal SQL, not user input.
-    let sql = format!(
-        "SELECT {id_expr},{code_expr},{name_expr},SUM(l.base_quantity),
-                COALESCE((SELECT SUM(rl.quantity_milli) FROM return_lines rl
-                  JOIN returns rr ON rr.id=rl.return_id
-                  JOIN sale_lines osl ON osl.id=rl.original_sale_line_id
-                  JOIN sales ors ON ors.id=osl.sale_id
-                  WHERE rr.status='posted' AND rr.document_time>=?1 AND rr.document_time<?2
-                    AND ors.status='posted' AND {group_expr}=osl.{column}),0),
-                SUM(l.line_total),
-                COALESCE((SELECT SUM(rl.sale_amount)
-                  FROM return_lines rl JOIN returns rr ON rr.id=rl.return_id
-                  JOIN sale_lines osl ON osl.id=rl.original_sale_line_id
-                  JOIN sales ors ON ors.id=osl.sale_id
-                  WHERE rr.status='posted' AND rr.document_time>=?1 AND rr.document_time<?2
-                    AND ors.status='posted' AND {group_expr}=osl.{column}),0)
-         FROM sale_lines l JOIN sales s ON s.id=l.sale_id {group_join}
+    let sales_sql = format!(
+        "SELECT {sale_key},{sale_code},{sale_name},SUM(l.base_quantity),SUM(l.line_total)
+         FROM sale_lines l JOIN sales s ON s.id=l.sale_id {sale_join}
          WHERE s.status='posted' AND s.document_time>=?1 AND s.document_time<?2
-         GROUP BY {id_expr},{code_expr},{name_expr} ORDER BY {code_expr}",
-        id_expr=id_expr, code_expr=code_expr, name_expr=name_expr,
-        group_expr=group_expr, column=if by_warehouse { "warehouse_id" } else { "product_id" },
-        group_join=group_join,
-    );
-    let mut stmt = db.prepare(&sql)?;
-    let rows = stmt.query_map(params![from, to], |r| {
-        let revenue: i64 = r.get(5)?;
-        let returns: i64 = r.get(6)?;
-        Ok(RevenueRow { key_id:r.get(0)?, code:r.get(1)?, name:r.get(2)?,
-            quantity_milli:r.get(3)?, returned_quantity_milli:r.get(4)?, revenue,
-            returns, net_revenue:revenue-returns })
-    })?.collect();
-    rows
+         GROUP BY {sale_key},{sale_code},{sale_name}");
+    let return_key = if by_warehouse { "COALESCE(osl.warehouse_id,rl.warehouse_id)" } else { "rl.product_id" };
+    let return_join = if by_warehouse {
+        "JOIN warehouses w ON w.id=COALESCE(osl.warehouse_id,rl.warehouse_id)"
+    } else {
+        "JOIN products p ON p.id=rl.product_id"
+    };
+    let returns_sql = format!(
+        "SELECT {return_key},{sale_code},{sale_name},SUM(rl.quantity_milli),SUM(rl.sale_amount)
+         FROM return_lines rl JOIN returns rr ON rr.id=rl.return_id
+         LEFT JOIN sale_lines osl ON osl.id=rl.original_sale_line_id
+         LEFT JOIN sales ors ON ors.id=osl.sale_id
+         {return_join}
+         WHERE rr.status='posted' AND rr.document_time>=?1 AND rr.document_time<?2
+           AND (rl.original_sale_line_id IS NULL OR ors.status='posted')
+         GROUP BY {return_key},{sale_code},{sale_name}");
+    let mut rows: std::collections::BTreeMap<i64, RevenueRow> = std::collections::BTreeMap::new();
+    let mut stmt = db.prepare(&sales_sql)?;
+    for row in stmt.query_map(params![from, to], |r| Ok((
+        r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?,
+        r.get::<_, i64>(3)?, r.get::<_, i64>(4)?)))? {
+        let (key_id, code, name, quantity_milli, revenue) = row?;
+        rows.insert(key_id, RevenueRow { key_id, code, name, quantity_milli,
+            returned_quantity_milli: 0, revenue, returns: 0, net_revenue: revenue });
+    }
+    drop(stmt);
+    let mut stmt = db.prepare(&returns_sql)?;
+    for row in stmt.query_map(params![from, to], |r| Ok((
+        r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?,
+        r.get::<_, i64>(3)?, r.get::<_, i64>(4)?)))? {
+        let (key_id, code, name, returned_quantity_milli, returns) = row?;
+        let entry = rows.entry(key_id).or_insert(RevenueRow { key_id, code, name,
+            quantity_milli: 0, returned_quantity_milli: 0, revenue: 0, returns: 0, net_revenue: 0 });
+        entry.returned_quantity_milli += returned_quantity_milli;
+        entry.returns += returns;
+        entry.net_revenue = entry.revenue - entry.returns;
+    }
+    let mut out: Vec<RevenueRow> = rows.into_values().collect();
+    out.sort_by(|a, b| a.code.cmp(&b.code));
+    Ok(out)
 }
 
 pub fn revenue_by_product(db: &Connection, from: i64, to: i64) -> rusqlite::Result<Vec<RevenueRow>> { revenue_rows(db, from, to, false) }

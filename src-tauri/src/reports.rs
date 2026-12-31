@@ -4,6 +4,16 @@ use serde::Serialize;
 
 use crate::ledgers;
 
+// Assign sale ordinals over the complete document before applying report filters.
+// Replay costs replace provisional values; all other immutable ledger rows,
+// including cancellation reversals, retain their recorded values.
+const EFFECTIVE_STOCK_ENTRIES: &str = "
+    SELECT se.*,COALESCE(-a.cost_value,se.value_delta) AS effective_value_delta
+    FROM (SELECT *,ROW_NUMBER() OVER (PARTITION BY document_id,kind ORDER BY id)-1 AS line_index
+          FROM stock_entries) se
+    LEFT JOIN sync_cost_adjustments a ON se.kind='sale'
+      AND a.global_id=se.document_id AND a.line_index=se.line_index";
+
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct StockRow {
     pub product_id: i64,
@@ -61,12 +71,13 @@ pub fn total_warehouse(
     group_id: Option<i64>,
     as_of: i64,
 ) -> rusqlite::Result<Vec<StockRow>> {
-    let mut stmt = db.prepare(
-        "SELECT p.id,p.code,p.name,p.group_id,g.name,
+    let mut stmt = db.prepare(&format!(
+        "WITH effective_stock_entries AS ({EFFECTIVE_STOCK_ENTRIES})
+         SELECT p.id,p.code,p.name,p.group_id,g.name,
                 CASE WHEN ?1 IS NULL THEN NULL ELSE ?1 END,
                 CASE WHEN ?1 IS NULL THEN NULL ELSE w.name END,
-                COALESCE(SUM(se.quantity_delta),0),COALESCE(SUM(se.value_delta),0)
-         FROM stock_entries se
+                COALESCE(SUM(se.quantity_delta),0),COALESCE(SUM(se.effective_value_delta),0)
+         FROM effective_stock_entries se
          JOIN products p ON p.id=se.product_id
          LEFT JOIN product_groups g ON g.id=p.group_id
          JOIN warehouses w ON w.id=se.warehouse_id
@@ -75,7 +86,7 @@ pub fn total_warehouse(
            AND (?3 IS NULL OR p.group_id=?3)
          GROUP BY p.id,p.code,p.name,p.group_id,g.name
          ORDER BY p.code",
-    )?;
+    ))?;
     let rows = stmt.query_map(params![warehouse_id, as_of, group_id], |r| {
         Ok(StockRow {
             product_id: r.get(0)?, product_code: r.get(1)?, product_name: r.get(2)?,
@@ -152,18 +163,19 @@ pub fn profit(db: &Connection, from: i64, to: i64) -> rusqlite::Result<ledgers::
 }
 
 pub fn stock_movement(db: &Connection, from: i64, to: i64, warehouse_id: Option<i64>, group_id: Option<i64>) -> rusqlite::Result<Vec<MovementRow>> {
-    let mut stmt = db.prepare(
-        "SELECT p.id,p.code,p.name,w.id,w.name,
+    let mut stmt = db.prepare(&format!(
+        "WITH effective_stock_entries AS ({EFFECTIVE_STOCK_ENTRIES})
+         SELECT p.id,p.code,p.name,w.id,w.name,
           COALESCE(SUM(CASE WHEN se.document_time < ?1 THEN se.quantity_delta ELSE 0 END),0),
-          COALESCE(SUM(CASE WHEN se.document_time < ?1 THEN se.value_delta ELSE 0 END),0),
+          COALESCE(SUM(CASE WHEN se.document_time < ?1 THEN se.effective_value_delta ELSE 0 END),0),
           COALESCE(SUM(CASE WHEN se.document_time>=?1 AND se.document_time<?2 AND se.quantity_delta>0 THEN se.quantity_delta ELSE 0 END),0),
-          COALESCE(SUM(CASE WHEN se.document_time>=?1 AND se.document_time<?2 AND se.value_delta>0 THEN se.value_delta ELSE 0 END),0),
+          COALESCE(SUM(CASE WHEN se.document_time>=?1 AND se.document_time<?2 AND se.effective_value_delta>0 THEN se.effective_value_delta ELSE 0 END),0),
           COALESCE(SUM(CASE WHEN se.document_time>=?1 AND se.document_time<?2 AND se.quantity_delta<0 THEN -se.quantity_delta ELSE 0 END),0),
-          COALESCE(SUM(CASE WHEN se.document_time>=?1 AND se.document_time<?2 AND se.value_delta<0 THEN -se.value_delta ELSE 0 END),0)
-         FROM stock_entries se JOIN products p ON p.id=se.product_id
+          COALESCE(SUM(CASE WHEN se.document_time>=?1 AND se.document_time<?2 AND se.effective_value_delta<0 THEN -se.effective_value_delta ELSE 0 END),0)
+         FROM effective_stock_entries se JOIN products p ON p.id=se.product_id
          JOIN warehouses w ON w.id=se.warehouse_id
          WHERE (?3 IS NULL OR se.warehouse_id=?3) AND (?4 IS NULL OR p.group_id=?4)
-         GROUP BY p.id,p.code,p.name,w.id,w.name ORDER BY w.name,p.code")?;
+         GROUP BY p.id,p.code,p.name,w.id,w.name ORDER BY w.name,p.code"))?;
     let rows = stmt.query_map(params![from,to,warehouse_id,group_id], |r| {
         let oq:i64=r.get(5)?; let ov:i64=r.get(6)?; let iq:i64=r.get(7)?; let iv:i64=r.get(8)?;
         let xq:i64=r.get(9)?; let xv:i64=r.get(10)?;

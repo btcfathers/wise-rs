@@ -548,6 +548,154 @@ mod e2e_tests {
     }
 
     #[test]
+    fn two_offline_clients_purchase_and_sell_with_skewed_clocks_reports_reconcile() {
+        use crate::{ledgers, purchasing, reports, sales};
+        const DAY: i64 = 86_400;
+        let (mut a, aw, ap, au, supplier_a) = full_db("CLOCKA");
+        let (mut b, bw, bp, bu, supplier_b) = full_db("CLOCKB");
+        let purchase_line = |p, w, q, v| purchasing::PurchaseInputLine {
+            product_id:p, warehouse_id:w, paid_quantity:q, free_quantity:0, goods_value:v, value_weight:v,
+        };
+        // Real creation order: A import, B sale, A sale, B import.
+        // A's clock is +2 days; B's is -2 days. Replay: B sale, A import,
+        // B import, A sale, unlike creation order and either machine's arrival order.
+        create_purchase_and_enqueue(&mut a, supplier_a, (3+2)*DAY, "value", 0, 0, 0,
+            vec![purchase_line(ap, aw, 10_000, 2_000_000)]).unwrap();
+        create_sale_and_enqueue(&mut b, 1, "retail", (4-2)*DAY, 0, 0,
+            vec![sell_line(bp, bw, bu, 12_000)]).unwrap();
+        create_sale_and_enqueue(&mut a, 1, "retail", (5+2)*DAY, 0, 0,
+            vec![sales::SaleInputLine { unit_price:400_000, ..sell_line(ap, aw, au, 1_000) },
+                 sales::SaleInputLine { unit_price:400_000, ..sell_line(ap, aw, au, 2_000) }]).unwrap();
+        create_purchase_and_enqueue(&mut b, supplier_b, (8-2)*DAY, "value", 0, 0, 0,
+            vec![purchase_line(bp, bw, 4_000, 1_200_000)]).unwrap();
+        let docs_a = pending(&a).unwrap(); let docs_b = pending(&b).unwrap();
+        assert_eq!(docs_a.iter().map(|d|d.document_type.as_str()).collect::<Vec<_>>(), vec!["purchase","sale"]);
+        assert_eq!(docs_b.iter().map(|d|d.document_type.as_str()).collect::<Vec<_>>(), vec!["sale","purchase"]);
+        let run = |reverse| {
+            let (mut server, w, p, _, _) = full_db("CLOCKSERVER");
+            crate::transfers::migrate(&server).unwrap(); ledgers::migrate(&server).unwrap();
+            let token_a = paired(&server, &a, "CLOCKA"); let token_b = paired(&server, &b, "CLOCKB");
+            let mut batches = vec![("CLOCKA",token_a,docs_a.clone()),("CLOCKB",token_b,docs_b.clone())];
+            if reverse { batches.reverse(); }
+            for (device, token, documents) in batches {
+                let resp = apply_push(&mut server, &PushRequest {
+                    protocol_version:PROTOCOL_VERSION, device_id:device.into(), token, documents,
+                }, 10*DAY).unwrap();
+                assert_eq!(resp.acks.len(), 2);
+                assert!(resp.acks.iter().all(|ack|ack.accepted && !ack.already_present), "{resp:?}");
+            }
+            (server,w,p)
+        };
+        let (mut ab, w, p) = run(false); let (mut ba, w2, p2) = run(true);
+        assert_eq!((w,p),(w2,p2));
+
+        // Independent oracle: read raw ledger/adjustment tables, assign each sale
+        // its document-wide ordinal in entry-ID order (not product/warehouse).
+        // No report query or production cost helper is used to derive these sums.
+        let raw_entries = |db: &Connection| {
+            db.prepare("SELECT id,document_time,document_id,kind,quantity_delta,value_delta FROM stock_entries ORDER BY id").unwrap()
+                .query_map([], |r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,i64>(4)?,r.get::<_,i64>(5)?)))
+                .unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
+        };
+        let ledger_sums = |db: &Connection, from: i64, to: i64| {
+            let adjustments = db.prepare("SELECT global_id,line_index,cost_value FROM sync_cost_adjustments").unwrap()
+                .query_map([], |r|Ok(((r.get::<_,String>(0)?,r.get::<_,i64>(1)?),r.get::<_,i64>(2)?)))
+                .unwrap().collect::<rusqlite::Result<std::collections::BTreeMap<_,_>>>().unwrap();
+            let mut indices = std::collections::BTreeMap::new();
+            let (mut oq,mut ov,mut iq,mut iv,mut xq,mut xv) = (0,0,0,0,0,0);
+            for (_,time,doc,kind,q,raw_value) in raw_entries(db) {
+                let v = if kind=="sale" {
+                    let index = indices.entry(doc.clone()).or_insert(0);
+                    let cost = adjustments.get(&(doc,*index)).expect("synced sale line must have replayed cost");
+                    *index+=1; -*cost
+                } else { raw_value };
+                if time<from { oq+=q; ov+=v; }
+                if time>=from && time<to {
+                    if q>0 { iq+=q; } else { xq-=q; }
+                    if v>0 { iv+=v; } else { xv-=v; }
+                }
+            }
+            (oq,ov,iq,iv,xq,xv,oq+iq-xq,ov+iv-xv)
+        };
+        let profit_numbers = |db: &Connection, from, to| {
+            let r = reports::profit(db,from,to).unwrap();
+            let l = ledgers::profit_for_period(db,from,to).unwrap();
+            let numbers = |x: ledgers::Profit| (x.revenue,x.returns,x.cost_of_goods,x.expenses,x.revenue-x.returns-x.cost_of_goods,x.profit);
+            assert_eq!(numbers(r.clone()), numbers(l)); numbers(r)
+        };
+        // By hand in document order: opening 10 / 1,000,000; B sells 12
+        // at 100,000 -> -2 / -200,000 (COGS 1,200,000). A imports 10 /
+        // 2,000,000 -> 8 / 1,800,000. B imports 4 / 1,200,000 -> 12 /
+        // 3,000,000 (average 250,000). A sells 1 then 2: costs 250,000 +
+        // 500,000 -> 9 / 2,250,000. Revenue 1,800,000 + 1,200,000 =
+        // 3,000,000; COGS 1,950,000; gross = net profit 1,050,000.
+        for (name,db) in [("A->B",&ab),("B->A",&ba)] {
+            let stock = reports::total_warehouse(db,Some(w),None,8*DAY).unwrap();
+            let movement = reports::stock_movement(db,0,8*DAY,Some(w),None).unwrap();
+            eprintln!("{name}: balance={:?}; total_warehouse={:?}; movement={:?}; profit(revenue,returns,COGS,expenses,gross,net)={:?}; effective_ledger={:?}",
+                purchasing::balance(db,p,w).unwrap(),stock,movement,profit_numbers(db,0,8*DAY),ledger_sums(db,0,8*DAY));
+        }
+        assert_eq!(purchasing::balance(&ab,p,w).unwrap(), purchasing::balance(&ba,p,w).unwrap());
+        assert_eq!(reports::total_warehouse(&ab,Some(w),None,8*DAY).unwrap(), reports::total_warehouse(&ba,Some(w),None,8*DAY).unwrap());
+        assert_eq!(reports::stock_movement(&ab,0,8*DAY,Some(w),None).unwrap(), reports::stock_movement(&ba,0,8*DAY,Some(w),None).unwrap());
+        assert_eq!(profit_numbers(&ab,0,8*DAY), profit_numbers(&ba,0,8*DAY));
+        for db in [&ab,&ba] {
+            assert_eq!(purchasing::balance(db,p,w).unwrap(), (9_000,2_250_000));
+            assert_eq!(ledger_sums(db,0,8*DAY), (0,0,24_000,4_200_000,15_000,1_950_000,9_000,2_250_000));
+            assert_eq!(profit_numbers(db,0,8*DAY), (3_000_000,0,1_950_000,0,1_050_000,1_050_000));
+            for (doc,costs) in [(&docs_a[1],vec![250_000,500_000]),(&docs_b[0],vec![1_200_000])] {
+                for (i,cost) in costs.into_iter().enumerate() { assert_eq!(cost_adjustment(db,&doc.global_id,i as i64).unwrap(),Some(cost)); }
+            }
+        }
+        let before_ab = raw_entries(&ab); let before_ba = raw_entries(&ba);
+        // Boundaries exclude documents at `to`/`as_of`; sale-line ordinals must
+        // be assigned before filtering, even for repeated product+warehouse lines.
+        for (from,to,expected_balance,expected_profit) in [
+            (0,2*DAY,(10_000,1_000_000),(0,0,0,0,0,0)),
+            (2*DAY,5*DAY,(-2_000,-200_000),(1_800_000,0,1_200_000,0,600_000,600_000)),
+            (5*DAY,6*DAY,(8_000,1_800_000),(0,0,0,0,0,0)),
+            (6*DAY,7*DAY,(12_000,3_000_000),(0,0,0,0,0,0)),
+            (7*DAY,8*DAY,(9_000,2_250_000),(1_200_000,0,750_000,0,450_000,450_000)),
+            (8*DAY,8*DAY,(9_000,2_250_000),(0,0,0,0,0,0)),
+        ] {
+            assert_eq!(reports::revenue_by_product(&ab,from,to).unwrap(), reports::revenue_by_product(&ba,from,to).unwrap());
+            assert_eq!(reports::revenue_by_industry(&ab,from,to).unwrap(), reports::revenue_by_industry(&ba,from,to).unwrap());
+            for db in [&ab,&ba] {
+                let (oq,ov,iq,iv,xq,xv,cq,cv) = ledger_sums(db,from,to);
+                assert_eq!((cq,cv),expected_balance);
+                for filter in [None,Some(w)] {
+                    let stock = reports::total_warehouse(db,filter,None,to).unwrap(); assert_eq!(stock.len(),1);
+                    assert_eq!((stock[0].quantity_milli,stock[0].stock_value),(cq,cv));
+                    let movement = reports::stock_movement(db,from,to,filter,None).unwrap(); assert_eq!(movement.len(),1);
+                    let m=&movement[0];
+                    assert_eq!((m.opening_quantity_milli,m.opening_value,m.inbound_quantity_milli,m.inbound_value,m.outbound_quantity_milli,m.outbound_value,m.closing_quantity_milli,m.closing_value),(oq,ov,iq,iv,xq,xv,cq,cv));
+                }
+                assert_eq!(profit_numbers(db,from,to),expected_profit);
+                for rows in [reports::revenue_by_product(db,from,to).unwrap(),reports::revenue_by_industry(db,from,to).unwrap()] {
+                    assert_eq!(rows.iter().map(|r|r.revenue).sum::<i64>(),expected_profit.0);
+                    assert_eq!(rows.iter().map(|r|r.net_revenue).sum::<i64>(),expected_profit.0);
+                }
+            }
+        }
+        assert_eq!(reports::revenue_by_product(&ab,0,8*DAY).unwrap(), reports::revenue_by_product(&ba,0,8*DAY).unwrap());
+        assert_eq!(reports::revenue_by_industry(&ab,0,8*DAY).unwrap(), reports::revenue_by_industry(&ba,0,8*DAY).unwrap());
+        assert_eq!(raw_entries(&ab),before_ab); assert_eq!(raw_entries(&ba),before_ba);
+        // Cancellation still excludes revenue/COGS from profit and retains the
+        // sale and its append-only reversal in stock reports, as before.
+        for db in [&mut ab,&mut ba] {
+            let sale:i64=db.query_row("SELECT local_id FROM sync_local_documents WHERE global_id=?1",[&docs_b[0].global_id],|r|r.get(0)).unwrap();
+            let before=raw_entries(db);
+            sales::cancel_sale(db,sale,9*DAY).unwrap(); recompute_cost_adjustments(db).unwrap();
+            let after=raw_entries(db); assert_eq!(&after[..before.len()],before.as_slice());
+            assert_eq!(profit_numbers(db,0,10*DAY),(1_200_000,0,750_000,0,450_000,450_000));
+            let sums=ledger_sums(db,0,10*DAY);
+            assert_eq!(purchasing::balance(db,p,w).unwrap(),(sums.6,sums.7));
+            let stock=reports::total_warehouse(db,Some(w),None,10*DAY).unwrap();
+            assert_eq!((stock[0].quantity_milli,stock[0].stock_value),(sums.6,sums.7));
+        }
+    }
+
+    #[test]
     fn bad_document_does_not_block_batch_and_pull_keeps_pending() {
         let (server, _sw, _sp, _su, _ss) = full_db("SERVER");
                 let (mut client, cw, cp, cu, _cs) = full_db("CLIENTA");

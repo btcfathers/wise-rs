@@ -1,0 +1,54 @@
+   Compiling wise v0.1.0 (/Users/thiengbp/Projects/wise-rs-new/src-tauri)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.62s
+     Running unittests src/lib.rs (target/debug/build/wise/2e301397aa362cff/out/wise_lib-2e301397aa362cff)
+
+running 5 tests
+test backup::gate5_tests::gate5_restore_does_not_resurrect_revocations_roles_pins_or_sessions ... FAILED
+test backup::gate5_tests::gate5_restore_retries_sent_failed_and_preserves_conflict_evidence ... FAILED
+test backup::gate5_tests::gate5_restore_never_reuses_printed_numbers_after_acked_or_cancelled_documents ... FAILED
+test backup::gate5_tests::gate5_restore_preserves_outbox_documents_and_lost_ack_retry_over_http ... FAILED
+test backup::gate5_tests::gate5_restore_rejects_divergent_history_without_touching_live_state ... FAILED
+
+failures:
+
+---- backup::gate5_tests::gate5_restore_does_not_resurrect_revocations_roles_pins_or_sessions stdout ----
+
+thread 'backup::gate5_tests::gate5_restore_does_not_resurrect_revocations_roles_pins_or_sessions' (3469902) panicked at src-tauri/src/backup_gate5_tests.rs:42:72:
+called `Result::unwrap_err()` on an `Ok` value: PushResponse { protocol_version: 1, acks: [] }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- backup::gate5_tests::gate5_restore_retries_sent_failed_and_preserves_conflict_evidence stdout ----
+
+thread 'backup::gate5_tests::gate5_restore_retries_sent_failed_and_preserves_conflict_evidence' (3469906) panicked at src-tauri/src/backup_gate5_tests.rs:133:5:
+assertion `left == right` failed
+  left: 0
+ right: 2
+
+---- backup::gate5_tests::gate5_restore_never_reuses_printed_numbers_after_acked_or_cancelled_documents stdout ----
+
+thread 'backup::gate5_tests::gate5_restore_never_reuses_printed_numbers_after_acked_or_cancelled_documents' (3469903) panicked at src-tauri/src/backup_gate5_tests.rs:158:5:
+reused BH-FAKE-numbers-00000002
+
+---- backup::gate5_tests::gate5_restore_preserves_outbox_documents_and_lost_ack_retry_over_http stdout ----
+
+thread 'backup::gate5_tests::gate5_restore_preserves_outbox_documents_and_lost_ack_retry_over_http' (3469904) panicked at src-tauri/src/backup_gate5_tests.rs:100:5:
+assertion `left == right` failed
+  left: []
+ right: [QueuedDocument { global_id: "FAKE-client:1:86f86c8e0e4633acdc5685f7afde2692", printed_number: "BH-FAKE-client-00000001", device_id: "FAKE-client", document_type: "expense", payload: Object {"amount": Number(12345), "expense_time": Number(103), "expense_type": String("fuel"), "memo": String("Chi phí giả")}, document_time: 103 }]
+
+---- backup::gate5_tests::gate5_restore_rejects_divergent_history_without_touching_live_state stdout ----
+
+thread 'backup::gate5_tests::gate5_restore_rejects_divergent_history_without_touching_live_state' (3469905) panicked at src-tauri/src/backup_gate5_tests.rs:175:55:
+called `Result::unwrap_err()` on an `Ok` value: RestoreResult { restored_from: "/var/folders/fb/zzr9lkqn03n8g6qk5nm0th700000gn/T/wise-task12-other-96103/wise-backup-103.sqlite3", pre_restore_backup: BackupArtifact { path: "/var/folders/fb/zzr9lkqn03n8g6qk5nm0th700000gn/T/wise-task12-divergent-96103/wise-pre-restore-104.sqlite3", checksum_path: "/var/folders/fb/zzr9lkqn03n8g6qk5nm0th700000gn/T/wise-task12-divergent-96103/wise-pre-restore-104.sha256", checksum: "fb58bd21c2281a16261da9edf4890dd614032577aeefc018629737b7c136ffeb", created_at: 104, kind: "pre_restore" }, restored_at: 104 }
+
+
+failures:
+    backup::gate5_tests::gate5_restore_does_not_resurrect_revocations_roles_pins_or_sessions
+    backup::gate5_tests::gate5_restore_never_reuses_printed_numbers_after_acked_or_cancelled_documents
+    backup::gate5_tests::gate5_restore_preserves_outbox_documents_and_lost_ack_retry_over_http
+    backup::gate5_tests::gate5_restore_rejects_divergent_history_without_touching_live_state
+    backup::gate5_tests::gate5_restore_retries_sent_failed_and_preserves_conflict_evidence
+
+test result: FAILED. 0 passed; 5 failed; 0 ignored; 0 measured; 171 filtered out; finished in 0.34s
+
+error: test failed, to rerun pass `--lib`

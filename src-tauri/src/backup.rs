@@ -108,20 +108,200 @@ fn validate_source(path: &Path) -> rusqlite::Result<Connection> {
     Ok(source)
 }
 
+// Restore supplements missing rows instead of rolling back append-only history.
+// Both databases are private candidates until every reconciliation check passes.
+fn table_exists(db: &Connection, name: &str) -> rusqlite::Result<bool> {
+    db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)", [name], |r| r.get(0))
+}
+
+fn migrate_recovery(db: &Connection) -> rusqlite::Result<()> {
+    crate::governance::migrate(db)?;
+    if table_exists(db, "warehouses")? {
+        for migrate in [crate::catalog::migrate, crate::purchasing::migrate,
+            crate::sales::migrate, crate::sync::migrate, crate::transfers::migrate,
+            crate::ledgers::migrate, crate::stocktake::migrate] { migrate(db)?; }
+    }
+    migrate(db)
+}
+
+fn identifier(name: &str) -> String { format!("\"{}\"", name.replace('"', "\"\"")) }
+
+fn columns(db: &Connection, table: &str) -> rusqlite::Result<Vec<(String, i64)>> {
+    db.prepare(&format!("PRAGMA table_info({})", identifier(table)))?
+        .query_map([], |r| Ok((r.get(1)?, r.get(5)?)))?.collect()
+}
+
+// The current version wins for mutable state. Immutable content must agree on
+// every shared primary key; a divergent fork is never silently overwritten.
+fn mutable_column(table: &str, column: &str) -> bool {
+    match table {
+        "sales" | "purchases" | "expenses" | "transfers" | "returns" |
+        "customer_payments" | "supplier_payments" | "customer_opening_payments" |
+        "supplier_opening_payments" => column == "status",
+        "sync_outbox" => matches!(column, "status" | "attempts" | "last_error" | "warehouse_confirmation"),
+        "sync_processed" => column == "result_json",
+        "sync_cancellations" => column == "applied",
+        "sync_conflicts" => matches!(column, "status" | "resolution" | "applied_amount" | "excess_amount" | "resolved_at"),
+        "sync_refunds" => matches!(column, "status" | "paid_at"),
+        "cancellation_requests" => matches!(column, "status" | "decided_by" | "decided_at" | "reason"),
+        // These tables represent current configuration/derived state, not history.
+        "app_users" => !matches!(column, "id" | "name" | "machine_id"),
+        "sync_devices" => column != "device_id",
+        "warehouses" | "products" | "customers" | "suppliers" => column != "id" && column != "code",
+        "product_units" => !matches!(column, "id" | "product_id" | "name" | "numerator" | "denominator" | "is_base"),
+        "product_groups" => column != "id",
+        "product_prices" | "stock_balances" | "sync_cost_adjustments" |
+        "sync_negative_stock" | "sync_stock_adjustments" | "sync_server_stock" |
+        "sync_customer_adjustments" | "sync_supplier_adjustments" | "sync_supplier_refunds" |
+        "period_closures" | "sync_period_closures" | "warranty_serials" |
+        "legacy_import_batches" | "backup_history" => true,
+        _ => false,
+    }
+}
+
+fn merge_audit(candidate: &Connection, source: &Connection, cols: &[(String, i64)]) -> rusqlite::Result<()> {
+    use rusqlite::{params_from_iter, types::Value};
+    // Audit row IDs are local addresses. Match complete events and their
+    // multiplicity, retaining every current row and assigning new IDs only to
+    // missing events. A repeat restore must not append the same events again.
+    let fields: Vec<_> = cols.iter().filter(|(c, _)| c != "id").collect();
+    let names = fields.iter().map(|(c, _)| identifier(c)).collect::<Vec<_>>().join(",");
+    let predicate = fields.iter().enumerate().map(|(i, (c, _))| format!("{} IS ?{}", identifier(c), i + 1)).collect::<Vec<_>>().join(" AND ");
+    let marks = (1..=fields.len()).map(|n| format!("?{n}")).collect::<Vec<_>>().join(",");
+    let mut input = source.prepare(&format!("SELECT {names},COUNT(*) FROM audit_log GROUP BY {names}"))?;
+    let mut find = candidate.prepare(&format!("SELECT COUNT(*) FROM audit_log WHERE {predicate}"))?;
+    let mut insert = candidate.prepare(&format!("INSERT INTO audit_log({names}) VALUES({marks})"))?;
+    let mut rows = input.query([])?;
+    while let Some(row) = rows.next()? {
+        let values: Vec<Value> = (0..fields.len()).map(|i| row.get(i)).collect::<rusqlite::Result<_>>()?;
+        let source_count: i64 = row.get(fields.len())?;
+        let current_count: i64 = find.query_row(params_from_iter(&values), |r| r.get(0))?;
+        for _ in current_count..source_count { insert.execute(params_from_iter(&values))?; }
+    }
+    Ok(())
+}
+
+fn merge_table(candidate: &Connection, source: &Connection, table: &str) -> rusqlite::Result<()> {
+    use rusqlite::{params_from_iter, types::Value};
+    let cols = columns(source, table)?;
+    if cols != columns(candidate, table)? || cols.is_empty() {
+        return Err(invalid(format!("Cấu trúc bản sao không tương thích: {table}; dữ liệu hiện tại được giữ nguyên.")));
+    }
+    if table == "audit_log" { return merge_audit(candidate, source, &cols); }
+    let names = cols.iter().map(|(c, _)| identifier(c)).collect::<Vec<_>>().join(",");
+    let keys: Vec<usize> = cols.iter().enumerate().filter_map(|(i, (_, pk))| (*pk > 0).then_some(i)).collect();
+    // Legacy fixture tables without a PK are matched by their complete row.
+    let keys = if keys.is_empty() { (0..cols.len()).collect() } else { keys };
+    let predicate = keys.iter().enumerate().map(|(n, i)| format!("{} IS ?{}", identifier(&cols[*i].0), n + 1)).collect::<Vec<_>>().join(" AND ");
+    let sql = format!("SELECT {names} FROM {}", identifier(table));
+    let mut input = source.prepare(&sql)?;
+    let mut find = candidate.prepare(&format!("{sql} WHERE {predicate}"))?;
+    let marks = (1..=cols.len()).map(|n| format!("?{n}")).collect::<Vec<_>>().join(",");
+    let mut insert = candidate.prepare(&format!("INSERT INTO {}({names}) VALUES({marks})", identifier(table)))?;
+    let mut rows = input.query([])?;
+    while let Some(row) = rows.next()? {
+        let mut incoming: Vec<Value> = (0..cols.len()).map(|i| row.get(i)).collect::<rusqlite::Result<_>>()?;
+        let present: Option<Vec<Value>> = find.query_row(params_from_iter(keys.iter().map(|i| &incoming[*i])), |r| {
+            (0..cols.len()).map(|i| r.get(i)).collect()
+        }).optional()?;
+        if let Some(present) = present {
+            if cols.iter().enumerate().any(|(i, (col, _))| !mutable_column(table, col) && incoming[i] != present[i]) {
+                return Err(invalid(format!("Bản sao xung đột lịch sử tại {table}; không thay đổi dữ liệu hiện tại.")));
+            }
+        } else {
+            // Backup-only identities are history, never a fresh authority grant.
+            if let Some(i) = cols.iter().position(|(c, _)| (table == "app_users" && c == "active") || (table == "sync_devices" && c == "revoked")) {
+                incoming[i] = Value::Integer(if table == "app_users" { 0 } else { 1 });
+            }
+            insert.execute(params_from_iter(&incoming)).map_err(|_| invalid(format!("Bản sao xung đột khóa tại {table}; không thay đổi dữ liệu hiện tại.")))?;
+        }
+    }
+    Ok(())
+}
+
+fn recovery_state(db: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
+    if !table_exists(db, "sync_state")? { return Ok(None); }
+    db.query_row("SELECT value FROM sync_state WHERE key=?1", [key], |r| r.get(0)).optional()
+}
+
+fn preserve_number_floor(candidate: &Connection, source: &Connection) -> rusqlite::Result<()> {
+    let Some(device) = recovery_state(candidate, "device_id")? else { return Ok(()); };
+    let mut floor = 0i64;
+    for db in [candidate, source] {
+        if recovery_state(db, "device_id")?.as_deref() == Some(&device) {
+            if let Some(sequence) = recovery_state(db, "local_sequence")? {
+                let sequence: i64 = sequence.parse().map_err(|_| invalid("Bộ đếm phiếu không hợp lệ; từ chối khôi phục."))?;
+                if sequence < 0 { return Err(invalid("Bộ đếm phiếu không hợp lệ; từ chối khôi phục.")); }
+                floor = floor.max(sequence);
+            }
+        }
+    }
+    let prefix = format!("BH-{device}-");
+    let mut stmt = candidate.prepare("SELECT printed_number FROM sync_outbox WHERE device_id=?1")?;
+    for number in stmt.query_map([&device], |r| r.get::<_, String>(0))? {
+        let number = number?;
+        let sequence: i64 = number.strip_prefix(&prefix).and_then(|n| n.parse().ok())
+            .filter(|n| *n > 0).ok_or_else(|| invalid("Số phiếu không hợp lệ; từ chối khôi phục."))?;
+        floor = floor.max(sequence);
+    }
+    candidate.execute("INSERT INTO sync_state VALUES('local_sequence',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [floor.to_string()])?;
+    Ok(())
+}
+
+fn prepare_recovery(db: &Connection, source: &Connection) -> rusqlite::Result<Connection> {
+    let mut candidate = Connection::open_in_memory()?;
+    Backup::new(db, &mut candidate)?.run_to_completion(128, Duration::from_millis(1), None)?;
+    migrate_recovery(&candidate)?;
+    let mut archive = Connection::open_in_memory()?;
+    Backup::new(source, &mut archive)?.run_to_completion(128, Duration::from_millis(1), None)?;
+    migrate_recovery(&archive)?;
+    if recovery_state(&candidate, "device_id")? != recovery_state(&archive, "device_id")? && table_exists(&archive, "sync_outbox")? {
+        let pending: bool = archive.query_row("SELECT EXISTS(SELECT 1 FROM sync_outbox WHERE status<>'acked')", [], |r| r.get(0))?;
+        if pending { return Err(invalid("Bản sao khác máy còn phiếu chưa ACK; phải khôi phục trên máy gốc, không được đổi mã phiếu.")); }
+    }
+    let tables = archive.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")?
+        .query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    // Foreign keys are checked over the complete private candidate, allowing
+    // parent/child rows to be inserted without disabling any history trigger.
+    candidate.execute_batch("PRAGMA foreign_keys=OFF;")?;
+    for table in tables {
+        if matches!(table.as_str(), "current_user" | "local_session" | "sync_state" |
+            "sync_pairing" | "sync_pull_rows" | "sync_pull_sessions" | "backup_settings" |
+            "sync_negative_stock" | "sync_cost_adjustments" | "sync_server_stock" |
+            "sync_stock_adjustments" | "sync_customer_adjustments" | "sync_supplier_adjustments" |
+            "sync_supplier_refunds" | "sync_period_closures") { continue; }
+        merge_table(&candidate, &archive, &table)?;
+    }
+    if table_exists(&candidate, "sync_outbox")? {
+        candidate.execute("UPDATE sync_outbox SET status='pending' WHERE status IN('sent','failed')", [])?;
+        candidate.execute("UPDATE sync_pairing SET used=1", [])?;
+        // Never resume a paged pre-restore snapshot.
+        candidate.execute("DELETE FROM sync_pull_rows", [])?;
+        if table_exists(&candidate, "sync_pull_sessions")? { candidate.execute("DELETE FROM sync_pull_sessions", [])?; }
+        preserve_number_floor(&candidate, &archive)?;
+        crate::sync::recompute_cost_adjustments(&candidate)?;
+    }
+    candidate.execute_batch("PRAGMA foreign_keys=ON;")?;
+    let broken = candidate.prepare("PRAGMA foreign_key_check")?.exists([])?;
+    if broken { return Err(invalid("Bản sao xung đột liên kết chứng từ; dữ liệu hiện tại được giữ nguyên.")); }
+    integrity_check(&candidate)?;
+    Ok(candidate)
+}
+
 pub fn restore(db: &mut Connection, backup_path: &str, pre_restore_directory: Option<&str>, now: i64) -> rusqlite::Result<RestoreResult> {
     crate::governance::require_director(db)?;
     let source_path = Path::new(backup_path);
     let source = validate_source(source_path)?;
+    let candidate = prepare_recovery(db, &source)?;
     let settings = settings(db)?;
     let directory = pre_restore_directory.map(PathBuf::from).or_else(|| settings.directory.map(PathBuf::from)).ok_or_else(|| invalid("Hãy chọn thư mục để tạo bản sao trước khi khôi phục."))?;
     let pre = create_snapshot(db, &directory, settings.retention_count, now, "pre_restore")?;
+    candidate.execute("INSERT INTO backup_history(path,checksum_path,checksum,created_at,kind,verified) VALUES(?1,?2,?3,?4,?5,1)", params![pre.path,pre.checksum_path,pre.checksum,pre.created_at,pre.kind])?;
+    crate::governance::audit(&candidate, "restore", "database", &source_path.to_string_lossy(), "{}")?;
+    candidate.execute("UPDATE local_session SET needs_login=1 WHERE id=1", [])?;
     let restore_result = (|| {
-        Backup::new(&source, db)?.run_to_completion(128, Duration::from_millis(1), None)?;
-        integrity_check(db)?;
-        migrate(db)?;
-        db.execute("INSERT INTO backup_history(path,checksum_path,checksum,created_at,kind,verified) VALUES(?1,?2,?3,?4,?5,1)", params![pre.path,pre.checksum_path,pre.checksum,pre.created_at,pre.kind])?;
-        crate::governance::audit(db, "restore", "database", &source_path.to_string_lossy(), "{}")?;
-        Ok::<(), rusqlite::Error>(())
+        Backup::new(&candidate, db)?.run_to_completion(128, Duration::from_millis(1), None)?;
+        integrity_check(db)
     })();
     if let Err(error) = restore_result {
         let previous = Connection::open(&pre.path)?;
@@ -153,7 +333,7 @@ pub fn spawn_scheduler(app: tauri::AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn tempdir(name:&str) -> PathBuf { let path=std::env::temp_dir().join(format!("wise-task12-{name}-{}",std::process::id())); let _=fs::remove_dir_all(&path); fs::create_dir_all(&path).unwrap(); path }
+    pub(super) fn tempdir(name:&str) -> PathBuf { let path=std::env::temp_dir().join(format!("wise-task12-{name}-{}",std::process::id())); let _=fs::remove_dir_all(&path); fs::create_dir_all(&path).unwrap(); path }
 
     fn db() -> Connection { let db=Connection::open_in_memory().unwrap(); db.execute_batch("CREATE TABLE products(code TEXT PRIMARY KEY,name TEXT);CREATE TABLE stock_balances(product_code TEXT,quantity INTEGER,value INTEGER);CREATE TABLE customer_debts(customer_code TEXT,amount INTEGER);").unwrap(); db }
     fn configured(db:&Connection, dir:&Path) { configure(db,dir.to_str().unwrap(),60,2).unwrap(); }
@@ -177,3 +357,7 @@ mod tests {
     #[test]
     fn retention_removes_oldest_and_keeps_newest() { let dir=tempdir("retention"); let db=db(); configured(&db,&dir); let a=backup_now(&db,1).unwrap(); let b=backup_now(&db,2).unwrap(); let c=backup_now(&db,3).unwrap(); assert!(!Path::new(&a.path).exists()); assert!(Path::new(&b.path).exists()); assert!(Path::new(&c.path).exists()); }
 }
+
+#[cfg(test)]
+#[path = "backup_gate5_tests.rs"]
+mod gate5_tests;

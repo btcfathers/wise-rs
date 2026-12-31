@@ -578,6 +578,46 @@ business data, credentials or server addresses may ever be committed.
   documented to internal users. No certificate, updater endpoint, or paid
   service is invented by this task.
 
+### 8.2 Gate 5 / acceptance item 8 recovery decisions (2026-12-31)
+
+- Restore is non-destructive recovery, not a rollback of issued documents.
+  It stages a copy of current SQLite state, supplements rows missing from the
+  verified backup, and retains current documents, statuses, audit and append-only
+  ledgers. Shared primary keys must agree on immutable content; conflicting
+  history, business identities, schema or foreign keys reject the entire recovery
+  before installation. Audit events match by complete event content and count; a missing
+  event is appended with a fresh local audit ID, preserving current audit IDs
+  even when a separate installation used the same numeric ID. No history trigger
+  is removed. Derived stock/cost balances
+  are replayed with the existing integer-dong engine and client adjustments.
+- Current user activity, roles and PIN hashes, current device token hashes and
+  revocations, and current local pairing credentials remain authoritative.
+  Backup-only users are inactive and backup-only devices revoked. Restore never
+  imports a device token into local settings or re-pairs a device. All pairing
+  codes are invalidated. The local session is durably closed after restore;
+  commands requiring an actor reject it with a Vietnamese login-again message.
+  Reauthentication uses an existing active profile with its current role and PIN;
+  it cannot create a profile from the closed session. Failed PIN checks remain
+  audited without logging the PIN.
+- Restore preserves all outbox global IDs, printed numbers, payloads, attempts,
+  reasons, document mappings and associated stock/debt history. Pending work
+  remains pending; sent/failed work becomes retryable without clearing evidence;
+  conflicts remain held and ACKed work remains ACKed. Current server processed
+  IDs and content hashes survive, so a lost-ACK retry returns already-present
+  without reposting the document. A pre-restore pull cursor cannot resume.
+- The current device namespace is retained, never adopted from a backup. The
+  next transactional number exceeds the maximum of the current counter,
+  same-device backup counter and retained printed numbers, including cancelled
+  and ACKed documents. A fresh installation keeps its new namespace because an
+  old backup cannot reveal numbers issued after it. A different-device backup
+  with unacknowledged work is rejected explicitly and must be recovered on the
+  original device; identities are never silently reassigned.
+- A verified pre-restore snapshot remains available. The complete reconciled
+  candidate, restore audit and closed-session marker are installed together with
+  SQLite's backup API; an installation error restores the pre-restore snapshot.
+  Only derived caches/cursors are replaceable; corrections still append new
+  entries through the normal authorization and period guards.
+
 ## 9. Non-goals for v1
 
 - VAT e-invoicing, payroll, multi-company, public cloud hosting,

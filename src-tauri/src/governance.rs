@@ -29,6 +29,8 @@ fn schema_sql() -> &'static str {
         UNIQUE(name,machine_id)
     );
     CREATE TABLE IF NOT EXISTS current_user(user_id INTEGER PRIMARY KEY CHECK(user_id=1), app_user_id INTEGER NOT NULL REFERENCES app_users(id));
+    CREATE TABLE IF NOT EXISTS local_session(id INTEGER PRIMARY KEY CHECK(id=1),needs_login INTEGER NOT NULL CHECK(needs_login IN(0,1)));
+    INSERT OR IGNORE INTO local_session VALUES(1,0);
     CREATE TABLE IF NOT EXISTS audit_log(
         id INTEGER PRIMARY KEY,
         actor_user_id INTEGER REFERENCES app_users(id),
@@ -134,9 +136,20 @@ fn add_pin_columns(db: &Connection) -> rusqlite::Result<()> {
 
 pub fn current_actor(db: &Connection) -> rusqlite::Result<Actor> {
     migrate(db)?;
+    require_session(db)?;
+    actor_without_session(db)
+}
+
+fn actor_without_session(db: &Connection) -> rusqlite::Result<Actor> {
     db.query_row("SELECT u.id,u.name,u.role,u.machine_id FROM current_user c JOIN app_users u ON u.id=c.app_user_id WHERE u.active=1", [], |r| {
         Ok(Actor { id:r.get(0)?, name:r.get(1)?, role:r.get(2)?, machine_id:r.get(3)? })
     })
+}
+
+fn require_session(db: &Connection) -> rusqlite::Result<()> {
+    let needs_login: bool = db.query_row("SELECT needs_login FROM local_session WHERE id=1", [], |r| r.get(0))?;
+    if needs_login { return Err(rusqlite::Error::InvalidParameterName("Phiên cũ đã kết thúc sau khôi phục; hãy đăng nhập lại bằng quyền hiện tại.".into())); }
+    Ok(())
 }
 
 fn pin_digest(pin: &str, salt: &[u8]) -> Vec<u8> {
@@ -156,7 +169,11 @@ fn pin_matches(pin: &str, hash: &[u8], salt: &[u8]) -> bool {
 }
 
 fn failed_director_auth(db: &Connection, object_id: &str) -> rusqlite::Result<()> {
-    audit(db, "failed_director_auth", "app_user", object_id, "{\"reason\":\"invalid_pin\"}")
+    // Authentication failure must still be auditable while the old session is locked.
+    let actor = actor_without_session(db)?;
+    db.execute("INSERT INTO audit_log(actor_user_id,actor_name,actor_role,machine_id,action,object_type,object_id,metadata_json) VALUES(?1,?2,?3,?4,'failed_director_auth','app_user',?5,'{\"reason\":\"invalid_pin\"}')",
+        params![actor.id,actor.name,actor.role,actor.machine_id,object_id])?;
+    Ok(())
 }
 
 fn set_pin_for_user(db: &Connection, user_id: i64, pin: &str) -> rusqlite::Result<()> {
@@ -175,13 +192,17 @@ pub fn set_current_user(db: &Connection, name: &str, role: &str, machine_id: &st
     if name.trim().is_empty() || machine_id.trim().is_empty() {
         return Err(rusqlite::Error::InvalidParameterName("Tên và mã máy không được để trống.".into()));
     }
-    let current = current_actor(db)?;
+    let current = actor_without_session(db)?;
     let target: Option<(i64, Option<Vec<u8>>, Option<Vec<u8>>)> = db.query_row(
         "SELECT id,director_pin_hash,director_pin_salt FROM app_users WHERE name=?1 AND machine_id=?2 AND role=?3 AND active=1",
         params![name.trim(), machine_id.trim(), role],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     ).optional()?;
 
+    let locked: bool = db.query_row("SELECT needs_login FROM local_session WHERE id=1", [], |r| r.get(0))?;
+    if locked && target.is_none() {
+        return Err(rusqlite::Error::InvalidParameterName("Hồ sơ hoặc quyền cũ không còn hiệu lực; hãy đăng nhập lại bằng hồ sơ hiện tại.".into()));
+    }
     if role == DIRECTOR {
         if let Some((id, hash, salt)) = target {
             match (hash.as_deref(), salt.as_deref(), pin) {
@@ -192,6 +213,7 @@ pub fn set_current_user(db: &Connection, name: &str, role: &str, machine_id: &st
                 }
             }
             db.execute("UPDATE current_user SET app_user_id=?1 WHERE user_id=1", [id])?;
+            db.execute("UPDATE local_session SET needs_login=0 WHERE id=1", [])?;
             return current_actor(db);
         }
 
@@ -216,6 +238,7 @@ pub fn set_current_user(db: &Connection, name: &str, role: &str, machine_id: &st
         }
     };
     db.execute("UPDATE current_user SET app_user_id=?1 WHERE user_id=1", [id])?;
+    db.execute("UPDATE local_session SET needs_login=0 WHERE id=1", [])?;
     current_actor(db)
 }
 
@@ -240,6 +263,7 @@ pub fn require_director(db: &Connection) -> rusqlite::Result<Actor> {
 
 pub fn require_director_tx(tx: &Transaction<'_>) -> rusqlite::Result<Actor> {
     migrate_tx(tx)?;
+    require_session(tx)?;
     let actor: Actor = tx.query_row("SELECT u.id,u.name,u.role,u.machine_id FROM current_user c JOIN app_users u ON u.id=c.app_user_id WHERE u.active=1", [], |r| Ok(Actor{id:r.get(0)?,name:r.get(1)?,role:r.get(2)?,machine_id:r.get(3)?}))?;
     if actor.role != DIRECTOR { return Err(rusqlite::Error::InvalidParameterName("Chỉ Giám đốc được phép thực hiện thao tác này.".into())); }
     Ok(actor)
@@ -255,6 +279,7 @@ pub fn guard_document_time_tx(tx: &Transaction<'_>, document_time: i64) -> rusql
 
 pub fn audit_tx(tx: &Transaction<'_>, action: &str, object_type: &str, object_id: &str, metadata: &str) -> rusqlite::Result<()> {
     migrate_tx(tx)?;
+    require_session(tx)?;
     let actor: Actor = tx.query_row("SELECT u.id,u.name,u.role,u.machine_id FROM current_user c JOIN app_users u ON u.id=c.app_user_id WHERE u.active=1", [], |r| Ok(Actor{id:r.get(0)?,name:r.get(1)?,role:r.get(2)?,machine_id:r.get(3)?}))?;
     tx.execute("INSERT INTO audit_log(actor_user_id,actor_name,actor_role,machine_id,action,object_type,object_id,metadata_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)", params![actor.id,actor.name,actor.role,actor.machine_id,action,object_type,object_id,metadata])?;
     Ok(())

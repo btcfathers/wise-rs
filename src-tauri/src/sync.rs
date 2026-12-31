@@ -207,9 +207,11 @@ pub fn recompute_cost_adjustments(db: &Connection) -> rusqlite::Result<()> {
         crate::cost::LedgerEntry { document_time: *time, document_id: doc.clone(), entry_id: format!("{id:020}"), warehouse: wh.to_string(), product: pr.to_string(), kind: ev }
     }).collect();
     let replay = crate::cost::replay_ledger(&entries).map_err(|e| rusqlite::Error::InvalidParameterName(format!("Không thể phát lại sổ kho để tính lại giá vốn: {e:?}")))?;
-    db.execute("DELETE FROM stock_balances", [])?;
+    // Publish balances and cost adjustments together; any error rolls both back.
+    let tx = db.unchecked_transaction()?;
+    tx.execute("DELETE FROM stock_balances", [])?;
     for ((wh, pr), b) in &replay.balances {
-        db.execute("INSERT INTO stock_balances(product_id,warehouse_id,quantity,value) VALUES(?1,?2,?3,?4)", params![pr.parse::<i64>().map_err(|_| rusqlite::Error::InvalidQuery)?, wh.parse::<i64>().map_err(|_| rusqlite::Error::InvalidQuery)?, b.quantity, b.value])?;
+        tx.execute("INSERT INTO stock_balances(product_id,warehouse_id,quantity,value) VALUES(?1,?2,?3,?4)", params![pr.parse::<i64>().map_err(|_| rusqlite::Error::InvalidQuery)?, wh.parse::<i64>().map_err(|_| rusqlite::Error::InvalidQuery)?, b.quantity, b.value])?;
     }
     // Map each sale ledger entry back to its synced document line, in entry order.
     let applied: std::collections::HashMap<&str, i64> = replay.applied.iter().map(|a| (a.entry_id.as_str(), -a.value_delta)).collect();
@@ -218,13 +220,13 @@ pub fn recompute_cost_adjustments(db: &Connection) -> rusqlite::Result<()> {
         if kind != "sale" { continue; }
         let idx = line_index.entry(doc.as_str()).or_insert(0);
         let cost = applied.get(format!("{id:020}").as_str()).copied().unwrap_or(0);
-        let synced: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM sync_processed WHERE global_id=?1)", [doc], |r| r.get(0))?;
+        let synced: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sync_processed WHERE global_id=?1)", [doc], |r| r.get(0))?;
         if synced {
-            db.execute("INSERT INTO sync_cost_adjustments(global_id,line_index,cost_value) VALUES(?1,?2,?3) ON CONFLICT(global_id,line_index) DO UPDATE SET cost_value=excluded.cost_value", params![doc, *idx, cost.max(0)])?;
+            tx.execute("INSERT INTO sync_cost_adjustments(global_id,line_index,cost_value) VALUES(?1,?2,?3) ON CONFLICT(global_id,line_index) DO UPDATE SET cost_value=excluded.cost_value", params![doc, *idx, cost.max(0)])?;
         }
         *idx += 1;
     }
-    Ok(())
+    tx.commit()
 }
 
 pub fn cost_adjustment(db: &Connection, global_id: &str, line_index: i64) -> rusqlite::Result<Option<i64>> {
@@ -348,6 +350,121 @@ mod e2e_tests {
     }
     fn serve_n(listener: TcpListener, mut db: Connection, n: usize) -> std::thread::JoinHandle<Connection> {
         std::thread::spawn(move || { for _ in 0..n { serve_once(&listener, &mut db).unwrap(); } db })
+    }
+
+    fn rollback_fixture() -> (Connection, i64, i64, i64) {
+        let (mut db, w, p, _, supplier) = full_db("ROLLBACK-FIXTURE");
+        let w2 = crate::catalog::save_warehouse(&db, None, "W2", "Kho giả hai").unwrap();
+        buy(&mut db, supplier, w2, p, 1, 10_000, 2_000_000);
+        let sale = QueuedDocument {
+            global_id: "fixture-sale".into(), printed_number: "BH-FIXTURE-1".into(),
+            device_id: "ROLLBACK-FIXTURE".into(), document_type: "sale".into(),
+            document_time: 3,
+            payload: serde_json::json!({
+                "customer_code": "WALK-IN", "paid": 100_000,
+                "lines": [
+                    {"product_code":"P", "warehouse_code":"W", "unit_name":"cái", "quantity_milli":2_000, "unit_price":300_000},
+                    {"product_code":"P", "warehouse_code":"W2", "unit_name":"cái", "quantity_milli":2_000, "unit_price":300_000}
+                ]
+            }),
+        };
+        apply_document(&mut db, &sale, 4).unwrap();
+        recompute_cost_adjustments(&db).unwrap();
+        assert_eq!(cost_adjustment(&db, "fixture-sale", 0).unwrap(), Some(200_000));
+        assert_eq!(cost_adjustment(&db, "fixture-sale", 1).unwrap(), Some(400_000));
+        // Late purchases change both replayed costs, leaving real, stale adjustments.
+        buy(&mut db, supplier, w, p, 2, 10_000, 2_000_000);
+        buy(&mut db, supplier, w2, p, 2, 10_000, 4_000_000);
+        assert_eq!(crate::purchasing::balance(&db, p, w).unwrap(), (18_000, 2_700_000));
+        assert_eq!(crate::purchasing::balance(&db, p, w2).unwrap(), (18_000, 5_400_000));
+        assert_eq!(crate::ledgers::supplier_balance(&db, supplier).unwrap(), 9_000_000);
+        assert_eq!(crate::ledgers::customer_balance(&db, 1).unwrap(), 1_100_000);
+        assert_eq!(crate::ledgers::profit_for_period(&db, 0, 100).unwrap().profit, 600_000);
+        (db, w, p, supplier)
+    }
+
+    fn rollback_snapshot(db: &Connection) -> Vec<(&'static str, Vec<u8>)> {
+        let mut snapshot = Vec::new();
+        for (table, order) in [
+            ("stock_balances", "product_id,warehouse_id"),
+            ("stock_entries", "id"),
+            ("sync_cost_adjustments", "global_id,line_index"),
+            ("supplier_entries", "id"), ("customer_entries", "id"),
+            ("purchases", "id"), ("purchase_lines", "id"),
+            ("sales", "id"), ("sale_lines", "id"),
+        ] {
+            // SQLite quote() preserves every column's type and exact value;
+            // serialize ordered rows to compare the complete snapshots as bytes.
+            let columns = db.prepare(&format!("SELECT * FROM {table}")).unwrap()
+                .column_names().iter().map(|c| format!("quote({c})")).collect::<Vec<_>>().join(",");
+            let mut stmt = db.prepare(&format!("SELECT {columns} FROM {table} ORDER BY {order}")).unwrap();
+            let count = stmt.column_count();
+            let rows = stmt.query_map([], |row| {
+                (0..count).map(|i| row.get::<_, String>(i)).collect::<rusqlite::Result<Vec<_>>>()
+            }).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+            snapshot.push((table, serde_json::to_vec(&rows).unwrap()));
+        }
+        let payable: i64 = crate::purchasing::suppliers(db).unwrap().iter().map(|s| s.payable).sum();
+        let receivable: i64 = crate::sales::customers(db).unwrap().iter().map(|c| c.receivable).sum();
+        snapshot.push(("debt/profit totals", serde_json::to_vec(&(
+            payable, receivable, crate::ledgers::profit_for_period(db, 0, 100).unwrap(),
+        )).unwrap()));
+        snapshot
+    }
+
+    fn assert_rollback_snapshot(db: &Connection, before: Vec<(&str, Vec<u8>)>) {
+        let after = rollback_snapshot(db);
+        assert_eq!(after.len(), before.len());
+        for ((table, actual), (expected_table, expected)) in after.into_iter().zip(before) {
+            assert_eq!(table, expected_table);
+            assert_eq!(actual, expected, "{table} changed after failed recalculation");
+        }
+    }
+
+    fn fail_second_balance_insert(db: &Connection) {
+        db.execute_batch("CREATE TRIGGER fixture_fail_balance BEFORE INSERT ON stock_balances
+            WHEN (SELECT COUNT(*) FROM stock_balances)=1
+            BEGIN SELECT RAISE(ABORT,'fixture second balance insert'); END;").unwrap();
+    }
+
+    #[test]
+    fn recompute_rolls_back_all_data_on_later_balance_insert_failure() {
+        let (db, _, _, _) = rollback_fixture();
+        let before = rollback_snapshot(&db);
+        fail_second_balance_insert(&db);
+        let error = recompute_cost_adjustments(&db).unwrap_err();
+        assert!(error.to_string().contains("fixture second balance insert"), "{error}");
+        assert_rollback_snapshot(&db, before);
+    }
+
+    #[test]
+    fn recompute_rolls_back_all_data_on_later_adjustment_upsert_failure() {
+        let (db, _, _, _) = rollback_fixture();
+        let before = rollback_snapshot(&db);
+        // Abort only after all balances were inserted and the first adjustment
+        // really changed from 200,000 to 300,000 within this recalculation.
+        db.execute_batch("CREATE TRIGGER fixture_fail_adjustment BEFORE INSERT ON sync_cost_adjustments
+            WHEN NEW.global_id='fixture-sale' AND NEW.line_index=1
+              AND (SELECT COUNT(*) FROM stock_balances)=2
+              AND (SELECT cost_value FROM sync_cost_adjustments WHERE global_id='fixture-sale' AND line_index=0)=300000
+            BEGIN SELECT RAISE(ABORT,'fixture second adjustment upsert'); END;").unwrap();
+        let error = recompute_cost_adjustments(&db).unwrap_err();
+        assert!(error.to_string().contains("fixture second adjustment upsert"), "{error}");
+        assert_rollback_snapshot(&db, before);
+    }
+
+    #[test]
+    fn purchase_rebuild_rolls_back_all_data_on_later_balance_insert_failure() {
+        let (mut db, w, p, supplier) = rollback_fixture();
+        let before = rollback_snapshot(&db);
+        fail_second_balance_insert(&db);
+        let error = crate::purchasing::create_purchase(&mut db, supplier, 5, "value", 0, 0, 0,
+            vec![crate::purchasing::PurchaseInputLine {
+                product_id: p, warehouse_id: w, paid_quantity: 1_000, free_quantity: 0,
+                goods_value: 250_000, value_weight: 250_000,
+            }]).unwrap_err();
+        assert!(error.to_string().contains("fixture second balance insert"), "{error}");
+        assert_rollback_snapshot(&db, before);
     }
 
     #[test]

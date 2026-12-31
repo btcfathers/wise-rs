@@ -16,17 +16,17 @@ Scope: only the two noon audit findings, based on clean main at
 
 ## Red evidence (before the corresponding production change)
 
-- `red.log`: six new core regressions, 0 passed / 6 failed. Reproduces the
+- `red.md`: six new core regressions, 0 passed / 6 failed. Reproduces the
   partial 300,000 / 700,000 import, transient insert failure, missing period
   propagation, local client period changes, missing lock after snapshot
   failure, and offline sale rejection remaining pending instead of conflict.
-- `red-ui.log`: two UI failures: conflict count/reason absent and unconditional
+- `red-ui.md`: two UI failures: conflict count/reason absent and unconditional
   success after a rejected document.
-- `red-compatibility.log`: missing server period metadata was accepted as a
+- `red-compatibility.md`: missing server period metadata was accepted as a
   fresh successful snapshot. One failed regression before the compatibility fix.
-- `red-ui-disconnect.log`: a failed pull hid the rejection already received
+- `red-ui-disconnect.md`: a failed pull hid the rejection already received
   by push. One failed regression before refreshing local status on error.
-- `workspace-initial.log`: the first full run found an extra paging row
+- `workspace-initial.md`: the first full run found an extra paging row
   breaking the existing exact 233-row assertion. Production metadata was
   folded into an existing row. The assertion was preserved.
 
@@ -38,9 +38,9 @@ caches are replaced. Money remains integer dong.
 
 | Check | Result | Evidence |
 | --- | --- | --- |
-| `cargo test --workspace` | PASS: 163 unit + 18 integration tests | `workspace.log` |
-| `node --test ui/sync.test.cjs` | PASS: 3 tests | `green-ui.log` |
-| `cargo build --release --package wise` | PASS | `build-macos.log` |
+| `cargo test --workspace` | PASS: 163 unit + 18 integration tests | `workspace.md` |
+| `node --test ui/sync.test.cjs` | PASS: 3 tests | `green-ui.md` |
+| `cargo build --release --package wise` | PASS | `build-macos.md` |
 | `node --check ui/app.js` | PASS | Exit status 0 |
 | `git diff --check` | PASS | Exit status 0 |
 

@@ -46,20 +46,20 @@ conflicts never yield the unconditional completed-sync message.
 
 ## Red evidence saved before the corresponding fix
 
-- `red-core.log`: 4 failed regressions (no supplier pull, full refund marked
+- `red-core.md`: 4 failed regressions (no supplier pull, full refund marked
   received immediately, missing conflict detail, pull succeeding after replay
   failure).
-- `red-ui.log`: 3 new failures, 3 existing passes (missing supplier/conflict
+- `red-ui.md`: 3 new failures, 3 existing passes (missing supplier/conflict
   display and unconditional success with an unacknowledged document).
-- `red-upgrade.log`: 2 failed regressions for pre-upgrade outboxes without
+- `red-upgrade.md`: 2 failed regressions for pre-upgrade outboxes without
   supplier delta caches. Includes purchase and supplier payment cases; final
   tests also exercise purchase cancellation/replacement and payment cancellation.
-- `red-period.log`: failed refund choice in a locked period. Final test also
+- `red-period.md`: failed refund choice in a locked period. Final test also
   verifies that receipt in a locked period preserves the refund and audit.
-- `red-opening.log`: failed local-only opening debt preservation (150,000 shown
+- `red-opening.md`: failed local-only opening debt preservation (150,000 shown
   where 170,000 was required); no opening entry was deleted or changed.
 
-`workspace-initial.log` preserves the first full run: it found the sync-only
+`workspace-initial.md` preserves the first full run: it found the sync-only
 schema assumption and the legitimate extra supplier snapshot row. The sync
 status path now supports a standalone queue-only schema. The paging test keeps
 an exact row-count assertion: 234 = stock + own confirmation + 231 customers
@@ -74,15 +74,15 @@ assertions and test outcomes are preserved.
 
 | Check | Result | Evidence |
 | --- | --- | --- |
-| `cargo test --workspace` | PASS: 171 unit + 18 integration tests, no failures | `workspace.log` |
-| Eight new supplier core regressions | PASS within the full workspace run | `workspace.log` |
-| `node --test ui/sync.test.cjs` | PASS: 7 tests, including real UI handlers for separate refund choice/receipt | `green-ui.log` |
-| `cargo build --release --package wise` | PASS | `build-macos.log` |
-| `node --check ui/app.js` | PASS | `checks.log` |
-| `git diff --check` | PASS | `checks.log` |
+| `cargo test --workspace` | PASS: 171 unit + 18 integration tests, no failures | `workspace.md` |
+| Eight new supplier core regressions | PASS within the full workspace run | `workspace.md` |
+| `node --test ui/sync.test.cjs` | PASS: 7 tests, including real UI handlers for separate refund choice/receipt | `green-ui.md` |
+| `cargo build --release --package wise` | PASS | `build-macos.md` |
+| `node --check ui/app.js` | PASS | `checks.md` |
+| `git diff --check` | PASS | `checks.md` |
 
-`green-targeted.log` records the intermediate seven supplier regressions before
-the final local-opening regression; the complete final result is workspace.log.
+`green-targeted.md` records the intermediate seven supplier regressions before
+the final local-opening regression; the complete final result is workspace.md.
 
 Tests exercise the actual Rust database/HTTP paths with in-memory invented
 fixtures. UI tests execute the actual app script and handlers against the

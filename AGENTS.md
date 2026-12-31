@@ -32,6 +32,13 @@ checks, commit, and report. Do not start the next task in the same run.
 - UI language is Vietnamese; code, comments and commit messages are English.
 - Keep the architecture flat: reuse before writing new code, no wrapper
   layers without a concrete need, fix in scope.
+- Keep raw process output in ignored `.local-logs/`; never force-add it.
+  Public audit evidence must be manually curated Markdown summaries containing
+  only reviewed test commands, counts, outcomes and invented fixture facts.
+  Remove absolute paths, personal or legacy machine identities, credentials
+  and machine addresses. Do not copy stack traces or environment dumps.
+  Run `node scripts/check-public-evidence.cjs` after staging and before push;
+  CI enforces the same guard. This guard is a backstop, not a sanitizer.
 
 ## Stack
 

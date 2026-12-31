@@ -133,11 +133,20 @@ fn columns(db: &Connection, table: &str) -> rusqlite::Result<Vec<(String, i64)>>
 
 // The current version wins for mutable state. Immutable content must agree on
 // every shared primary key; a divergent fork is never silently overwritten.
-fn mutable_column(table: &str, column: &str) -> bool {
+fn mutable_column(table: &str, column: &str, incoming: &rusqlite::types::Value, current: &rusqlite::types::Value) -> bool {
     match table {
         "sales" | "purchases" | "expenses" | "transfers" | "returns" |
         "customer_payments" | "supplier_payments" | "customer_opening_payments" |
-        "supplier_opening_payments" => column == "status",
+        "supplier_opening_payments" => {
+            // An older snapshot may lag the retained current document. A
+            // newer cancellation/receipt cannot be merged while keeping an
+            // older status: its appended entries would allow double posting.
+            column == "status" && matches!((incoming, current),
+                (rusqlite::types::Value::Text(old), rusqlite::types::Value::Text(new))
+                if matches!((old.as_str(), new.as_str()),
+                    ("posted", "cancelled") | ("awaiting_receipt", "received" | "cancelled") |
+                    ("received", "cancelled")))
+        },
         "sync_outbox" => matches!(column, "status" | "attempts" | "last_error" | "warehouse_confirmation"),
         "sync_processed" => column == "result_json",
         "sync_cancellations" => column == "applied",
@@ -205,7 +214,7 @@ fn merge_table(candidate: &Connection, source: &Connection, table: &str) -> rusq
             (0..cols.len()).map(|i| r.get(i)).collect()
         }).optional()?;
         if let Some(present) = present {
-            if cols.iter().enumerate().any(|(i, (col, _))| !mutable_column(table, col) && incoming[i] != present[i]) {
+            if cols.iter().enumerate().any(|(i, (col, _))| incoming[i] != present[i] && !mutable_column(table, col, &incoming[i], &present[i])) {
                 return Err(invalid(format!("Bản sao xung đột lịch sử tại {table}; không thay đổi dữ liệu hiện tại.")));
             }
         } else {

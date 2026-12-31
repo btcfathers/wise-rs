@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, codex/gate5-restore-cancel]
   pull_request:
 
 jobs:
@@ -39,7 +39,10 @@ jobs:
         with:
           node-version: '22'
       - name: Test sync UI
-        run: node --test ui/sync.test.cjs
+        run: |
+          node scripts/check-public-evidence.cjs --self-test
+          node scripts/check-public-evidence.cjs
+          node --test ui/sync.test.cjs
       - name: Build desktop app
         run: cargo build --release --package wise --target ${{ matrix.target }}
       - name: Build installer bundle

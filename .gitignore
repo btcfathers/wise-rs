@@ -25,3 +25,9 @@ dist/
 .DS_Store
 
 src-tauri/gen/
+
+# Process output stays local; publish manually curated test summaries only.
+.local-logs/
+*.log
+*.raw
+*.raw.*

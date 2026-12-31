@@ -590,6 +590,12 @@ business data, credentials or server addresses may ever be committed.
   even when a separate installation used the same numeric ID. No history trigger
   is removed. Derived stock/cost balances
   are replayed with the existing integer-dong engine and client adjustments.
+- A backup that would advance a shared business document's status (cancellation
+  or transfer receipt) is rejected atomically before installation. Restore
+  cannot import its new ledger entries while retaining an older document
+  status. A stale backup may still lag a current cancellation/receipt; current
+  status and its history remain authoritative. Restore does not execute a
+  business correction or enqueue a new cancellation.
 - Current user activity, roles and PIN hashes, current device token hashes and
   revocations, and current local pairing credentials remain authoritative.
   Backup-only users are inactive and backup-only devices revoked. Restore never

@@ -51,6 +51,68 @@ fn expense(db: &mut Connection, time: i64) {
 }
 
 #[test]
+fn gate5b_restore_newer_sale_cancellation_is_atomic_and_cannot_cancel_twice() {
+    let (mut newer, _) = fixture("newer-cancel");
+    let w = catalog::save_warehouse(&newer, None, "FAKE-W", "Kho giả").unwrap();
+    let p = catalog::save_product(&newer, None, "FAKE-P", "Hàng giả", "", None, None, Some(w), "cái").unwrap();
+    let u = catalog::units(&newer, p).unwrap()[0].id;
+    let supplier = purchasing::save_supplier(&newer, None, "FAKE-S", "NCC giả").unwrap();
+    purchasing::create_purchase(&mut newer, supplier, 100, "value", 0, 0, 0,
+        vec![purchasing::PurchaseInputLine { product_id: p, warehouse_id: w,
+            paid_quantity: 10_000, free_quantity: 0, goods_value: 1_000_000,
+            value_weight: 1_000_000 }]).unwrap();
+    let sale = sync::create_sale_and_enqueue(&mut newer, 1, "retail", 101, 0, 0,
+        vec![sales::SaleInputLine { product_id: p, warehouse_id: w, unit_id: u,
+            quantity_milli: 1_000, unit_price: 150_000 }]).unwrap();
+    assert_eq!(ledgers::customer_balance(&newer, 1).unwrap(), 150_000);
+    let before_cancel = backup_now(&newer, 102).unwrap();
+    let source = validate_source(Path::new(&before_cancel.path)).unwrap();
+    let mut current = Connection::open_in_memory().unwrap();
+    Backup::new(&source, &mut current).unwrap()
+        .run_to_completion(128, Duration::from_millis(1), None).unwrap();
+    sync::cancel_sale_and_enqueue(&mut newer, sale, 103).unwrap();
+    assert_eq!(sales::list_sales(&newer).unwrap()[0].status, "cancelled");
+    assert_eq!(ledgers::customer_balance(&newer, 1).unwrap(), 0);
+    assert_eq!(purchasing::balance(&newer, p, w).unwrap(), (10_000, 1_000_000));
+    let after_cancel = backup_now(&newer, 104).unwrap();
+
+    // Compare every table, including audit, session, counters, stock, debt,
+    // outbox payloads/statuses/deltas and document mappings on any rejection.
+    let tables: Vec<String> = current.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
+        .unwrap().query_map([], |r| r.get(0)).unwrap()
+        .collect::<rusqlite::Result<_>>().unwrap();
+    let before: Vec<_> = tables.iter().map(|t| rows(&current, t)).collect();
+    let restored = restore(&mut current, &after_cancel.path, None, 105);
+    if let Err(error) = restored {
+        assert!(error.to_string().contains("xung đột lịch sử tại sales"));
+        for (i, table) in tables.iter().enumerate() {
+            assert!(rows(&current, table) == before[i], "rejected restore changed {table}");
+        }
+        assert_eq!(purchasing::balance(&current, p, w).unwrap(), (9_000, 900_000));
+        assert_eq!(ledgers::customer_balance(&current, 1).unwrap(), 150_000);
+        // A rejected recovery has not cancelled anything. One legitimate
+        // local cancellation is still permitted; the next must write nothing.
+        sync::cancel_sale_and_enqueue(&mut current, sale, 106).unwrap();
+    } else {
+        login(&current, "1234");
+    }
+    let status = sales::list_sales(&current).unwrap()[0].status.clone();
+    let before_second: Vec<_> = tables.iter().map(|t| rows(&current, t)).collect();
+    let second = sync::cancel_sale_and_enqueue(&mut current, sale, 107);
+    assert!(second.is_err(), "second cancellation was accepted: restored status={status}, debt_after_second={}",
+        ledgers::customer_balance(&current, 1).unwrap());
+    for (i, table) in tables.iter().enumerate() {
+        assert!(rows(&current, table) == before_second[i], "second cancellation changed {table}");
+    }
+    assert_eq!(status, "cancelled");
+    assert_eq!(purchasing::balance(&current, p, w).unwrap(), (10_000, 1_000_000));
+    assert_eq!(ledgers::customer_balance(&current, 1).unwrap(), 0);
+    assert_eq!(count(&current, "sync_outbox"), 2);
+    assert_eq!(count(&current, "stock_entries"), 3);
+    assert_eq!(count(&current, "customer_entries"), 2);
+}
+
+#[test]
 fn gate5_restore_does_not_resurrect_revocations_roles_pins_or_sessions() {
     let (mut db, _) = fixture("security");
     let code = sync::create_pairing_code(&db, 100).unwrap();

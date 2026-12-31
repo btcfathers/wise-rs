@@ -48,30 +48,30 @@ Repeated restore does not duplicate those events.
 
 ## FAIL evidence, saved before the corresponding production fix
 
-- `red-core.log`: 0 passed / 5 failed on the starting implementation. Revoked
+- `red-core.md`: 0 passed / 5 failed on the starting implementation. Revoked
   token accepted, outbox lost, printed `BH-FAKE-numbers-00000002` reused,
   sent/failed work lost, and divergent history accepted.
-- `red-cache.log`: obsolete negative-stock cache resurrected (1 instead of 0).
-- `workspace-before-audit-merge.log` and `red-audit-merge.log`: independent
+- `red-cache.md`: obsolete negative-stock cache resurrected (1 instead of 0).
+- `workspace-before-audit-merge.md` and `red-audit-merge.md`: independent
   installation audit-ID collisions rejected a valid recovery. Current audit
   rows now remain unchanged and missing events append safely.
-- `red-audit-multiplicity.log`: identical event count fell from 2 to 1;
+- `red-audit-multiplicity.md`: identical event count fell from 2 to 1;
   event multiplicity now survives recovery and repeated restore.
 
 All existing assertions remain unchanged. New assertions were never weakened.
-`green-targeted.log` / `green-extended.log` are intermediate checks;
-`workspace.log` is the complete final check including all 12 Gate 5 regressions.
+`green-targeted.md` / `green-extended.md` are intermediate checks;
+`workspace.md` is the complete final check including all 12 Gate 5 regressions.
 Only derived caches are deleted/rebuilt. Money stays integer dong.
 
 ## Verification on the developer Mac
 
 | Check | Result | Evidence |
 | --- | --- | --- |
-| `cargo test --workspace` | PASS: 183 unit + 18 integration tests | `workspace.log` |
-| `node --test ui/sync.test.cjs` | PASS: 7 tests | `green-ui.log` |
-| `cargo build --release --package wise` | PASS | `build-macos.log` |
-| `node --check ui/app.js` | PASS | `checks.log` |
-| `git diff --check` and staged whitespace check | PASS | `checks.log` |
+| `cargo test --workspace` | PASS: 183 unit + 18 integration tests | `workspace.md` |
+| `node --test ui/sync.test.cjs` | PASS: 7 tests | `green-ui.md` |
+| `cargo build --release --package wise` | PASS | `build-macos.md` |
+| `node --check ui/app.js` | PASS | `checks.md` |
+| `git diff --check` and staged whitespace check | PASS | `checks.md` |
 
 Tests exercise real SQLite files, the actual backup/restore API, actual core
 transactions and loopback HTTP. UI tests execute the real script/HTML with an

@@ -1,4 +1,0 @@
-node --check ui/app.js: PASS
-git diff --check: PASS
-git diff --cached --check: PASS
-Log trailing whitespace and final blank lines normalized; diagnostic text and test results retained.

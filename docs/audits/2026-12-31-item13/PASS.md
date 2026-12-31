@@ -6,7 +6,7 @@ All fixtures are invented. No real database, printer or production service used.
 | --- | --- |
 | `cargo test --workspace` | PASS: 184 unit tests, 8 item-13 integration tests, 18 existing integration tests; 0 failures |
 | `cargo build --package wise` | PASS: macOS developer-OS desktop executable |
-| `node --test ui/sync.test.cjs ui/invoice.test.cjs ui/workflows.test.cjs` | PASS: 20 tests, 0 failures |
+| `node --test ui/sync.test.cjs ui/invoice.test.cjs ui/workflows.test.cjs` | PASS: 21 tests, 0 failures |
 | `node scripts/check-public-evidence.cjs --self-test` | PASS |
 | `git diff --check` | PASS |
 
@@ -41,3 +41,9 @@ and sync tests remain included in the workspace run.
 NOT RUN: physical printer output, native Windows/macOS print-dialog acceptance,
 installer packaging on the developer machine, release or production deployment.
 CI installer/build results are reported separately after exact-head verification.
+
+Review follow-up PASS: the sale-card regression confirms line product/warehouse
+details and both below-cost and negative-stock warnings remain visible in BH
+lookup results. Embedded-browser rendering of the cancelled A5 fixture confirmed
+BH, cancelled status and price unit with no horizontal overflow. This is a
+preview check, not physical print acceptance.

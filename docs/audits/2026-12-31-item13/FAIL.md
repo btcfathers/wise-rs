@@ -30,3 +30,7 @@ Test-fixture correction during validation: the literal expected timestamp for
 Vietnam midnight on the selected date was corrected to 1798650000. The UI
 already computed that UTC conversion correctly. No assertion was removed,
 weakened or changed to accept the previous broken application behavior.
+
+Review follow-up: a new sale-card regression failed when the BH-list replacement
+omitted existing below-cost/negative-stock warnings and line details. The card
+was corrected to retain those warnings; the added assertion was kept unchanged.

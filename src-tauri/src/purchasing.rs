@@ -8,7 +8,7 @@ use crate::cost::{self, AllocationBasis, EventKind, LedgerEntry, PurchaseLine};
 #[derive(Clone, Debug, Serialize)]
 pub struct Supplier { pub id: i64, pub code: String, pub name: String, pub payable: i64 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct PurchaseInputLine {
     pub product_id: i64,
     pub warehouse_id: i64,
@@ -104,6 +104,8 @@ pub(crate) fn create_purchase_tx_with_global_id(tx:&Transaction<'_>, supplier_id
 
 pub(crate) fn cancel_purchase_tx(tx:&Transaction<'_>,id:i64,document_time:i64)->rusqlite::Result<()> {
     let purchase:(i64,i64,i64,String,i64)=tx.query_row("SELECT supplier_id,total,paid,status,document_time FROM purchases WHERE id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
+    crate::governance::require_director_tx(tx)?;
+    crate::governance::guard_document_time_tx(tx,document_time)?;
     crate::governance::guard_document_time_tx(tx,purchase.4)?;
     if purchase.3!="posted" { return Err(rusqlite::Error::InvalidParameterName("Phiếu nhập đã hủy.".into())); }
     let mut s=tx.prepare("SELECT warehouse_id,product_id,paid_quantity+free_quantity,landed_value FROM purchase_lines WHERE purchase_id=?1 ORDER BY id")?;
@@ -115,11 +117,7 @@ pub(crate) fn cancel_purchase_tx(tx:&Transaction<'_>,id:i64,document_time:i64)->
     rebuild_balances(&tx)?;
     crate::governance::audit_tx(tx,"cancel","purchase",&id.to_string(),"{}")
 }
-pub fn cancel_purchase(db:&mut Connection,id:i64,document_time:i64)->rusqlite::Result<()> {
-    let actor=crate::governance::current_actor(db)?;
-    if actor.role==crate::governance::ACCOUNTANT { crate::governance::request_cancellation(db,"purchase",&id.to_string(),document_time,"Kế toán yêu cầu hủy")?; return Err(rusqlite::Error::InvalidParameterName("Đã gửi yêu cầu hủy; chờ Giám đốc duyệt.".into())); }
-    let tx=db.transaction()?; cancel_purchase_tx(&tx,id,document_time)?; crate::governance::audit_tx(&tx,"approve_cancellation","purchase",&id.to_string(),"{\"direct\":true}")?; tx.commit()
-}
+pub fn cancel_purchase(db:&mut Connection,id:i64,document_time:i64)->rusqlite::Result<()> {crate::sync::cancel_purchase_and_enqueue(db,id,document_time)}
 
 pub fn purchases(db:&Connection)->rusqlite::Result<Vec<Purchase>> { let mut s=db.prepare("SELECT id,supplier_id,document_time,basis,freight,discount,total,paid,status FROM purchases ORDER BY document_time DESC,id DESC")?; let rows=s.query_map([],|r|Ok(Purchase{id:r.get(0)?,supplier_id:r.get(1)?,document_time:r.get(2)?,basis:r.get(3)?,freight:r.get(4)?,discount:r.get(5)?,total:r.get(6)?,paid:r.get(7)?,status:r.get(8)?}))?.collect(); rows }
 

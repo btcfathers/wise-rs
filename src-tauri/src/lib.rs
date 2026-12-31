@@ -175,3 +175,6 @@ pub fn run() {
 
 #[cfg(test)]
 mod item5_tests;
+
+#[cfg(test)]
+mod item7_tests;

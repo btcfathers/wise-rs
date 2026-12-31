@@ -368,6 +368,61 @@ business data, credentials or server addresses may ever be committed.
   document time falls in that range. Corrections must use the current open
   period; closed history is never restated.
 
+#### Item 7 / Gate 2 decisions (2026-12-31)
+
+- A closed range `[from, to)` rejects a new document dated in that range,
+  a cancellation/replacement whose original document is dated in that range,
+  and a reversal/replacement dated in that range. Both original and correction
+  dates must be open. This applies in the local core and on server push to
+  sales, purchases, customer/supplier payments, expenses, transfers, transfer
+  receipts (receipt time), returns and stocktakes. Opening-debt payments and
+  their cancellations follow the same local checks and remain local only.
+- There is no direct document edit API. Replacing a sale/purchase appends a
+  reversal and posts a new document atomically. Failure preserves the posted
+  original, stock, debt, history and outbox. Cancellation never deletes or
+  rewrites ledger history.
+- An accountant cancellation for any supported document, or sale/purchase
+  replacement, records a pending request only and returns the Vietnamese
+  waiting-for-director message. Replacement inputs, including the proposed
+  replacement date, are stored with the request. Requests look up the actual
+  original date and reject a locked original before recording anything.
+  Only one pending request per document is permitted, across both actions;
+  rejection permits a fresh request. Migration preserves every existing
+  request ID, status and historical field while removing the former blanket
+  uniqueness constraint.
+- Only a director may approve/reject. Approval rechecks the original date,
+  the decision date and, for replacement, the stored replacement date.
+  Cancellation reversals use the decision date; replacement reversals and
+  replacements use the stored proposed date. Approval executes the correction,
+  changes the request status, writes audit and enqueues its sync correction
+  in one transaction. A failed approval leaves the request pending. Rejection
+  changes only the request decision and audit, preserving documents, stock,
+  debt and outbox. Director direct corrections use the same posting checks
+  and record an immediately approved request and audit atomically.
+- When an original has a `sync_local_documents` mapping, approval/direct
+  correction enqueues the existing correction envelope. With a device token
+  but no original mapping, approval/direct correction fails atomically and
+  directs the user to the server, matching the existing correction rule.
+  A local/server-only database without sync tables or a mapped original
+  needs no outbox. Opening-debt corrections never enqueue. Cancellation and
+  replacement requests themselves are not synced in Item 7.
+- Server push checks the document envelope date as well as the original and
+  effective business dates, even for deferred corrections. Authorization
+  comes from `sync_devices.user_role`, subject to the existing bound-actor
+  match; client role/approval claims do not grant authority. Every
+  `*_cancel`/`*_replace` envelope requires a director-bound token, including
+  customer/supplier payment and expense cancellations. An accountant push
+  gets an unaccepted acknowledgement without posting or saving a correction.
+- A sale with a dependent posted return cannot be cancelled/replaced, even
+  by direct director action or an accountant request. Approval checks again
+  in case the return was posted after the request; a blocked approval stays
+  pending. The same check applies on server push. Stock and customer debt
+  remain unchanged on failure.
+- Closing/reopening requires a director. A closed key cannot change range
+  until reopened. The period write and audit are one transaction; both audit
+  actions include `from_ts`/`to_ts`. Request, approval, rejection and direct
+  correction audit rows retain the acting user's name, role and machine.
+
 ## 7. Reports
 
 - Total-warehouse report: quantities and stock value at cost.

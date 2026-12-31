@@ -62,7 +62,8 @@ fn schema_sql() -> &'static str {
         decided_by INTEGER REFERENCES app_users(id),
         decided_at INTEGER,
         reason TEXT,
-        UNIQUE(document_type,document_id)
+        action TEXT NOT NULL DEFAULT 'cancel' CHECK(action IN('cancel','replace')),
+        replacement_json TEXT
     );
     CREATE TRIGGER IF NOT EXISTS audit_log_no_update BEFORE UPDATE ON audit_log BEGIN SELECT RAISE(ABORT,'audit log is append-only'); END;
     CREATE TRIGGER IF NOT EXISTS audit_log_no_delete BEFORE DELETE ON audit_log BEGIN SELECT RAISE(ABORT,'audit log is append-only'); END;
@@ -70,9 +71,30 @@ fn schema_sql() -> &'static str {
     CREATE INDEX IF NOT EXISTS period_closures_range_idx ON period_closures(from_ts,to_ts,status);"
 }
 
+fn migrate_requests(db:&Connection)->rusqlite::Result<()> {
+    let sql:String=db.query_row("SELECT sql FROM sqlite_master WHERE name='cancellation_requests'",[],|r|r.get(0))?;
+    if !sql.contains("replacement_json") {
+        let transaction=if db.is_autocommit(){Some(db.unchecked_transaction()?)}else{None};
+        db.execute_batch("CREATE TABLE cancellation_requests_item7(
+            id INTEGER PRIMARY KEY,document_type TEXT NOT NULL,document_id TEXT NOT NULL,
+            document_time INTEGER NOT NULL,requested_by INTEGER NOT NULL REFERENCES app_users(id),
+            requested_at INTEGER NOT NULL DEFAULT(unixepoch()),status TEXT NOT NULL CHECK(status IN('pending','approved','rejected')),
+            decided_by INTEGER REFERENCES app_users(id),decided_at INTEGER,reason TEXT,
+            action TEXT NOT NULL DEFAULT 'cancel' CHECK(action IN('cancel','replace')),replacement_json TEXT);
+            INSERT INTO cancellation_requests_item7(id,document_type,document_id,document_time,requested_by,requested_at,status,decided_by,decided_at,reason)
+                SELECT id,document_type,document_id,document_time,requested_by,requested_at,status,decided_by,decided_at,reason FROM cancellation_requests;
+            DROP TABLE cancellation_requests;
+            ALTER TABLE cancellation_requests_item7 RENAME TO cancellation_requests;")?;
+        db.execute_batch("CREATE UNIQUE INDEX cancellation_requests_pending_idx ON cancellation_requests(document_type,document_id) WHERE status='pending';")?;
+        if let Some(transaction)=transaction {transaction.commit()?;}
+    }
+    db.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS cancellation_requests_pending_idx ON cancellation_requests(document_type,document_id) WHERE status='pending';")
+}
+
 pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(schema_sql())?;
     add_pin_columns(db)?;
+    migrate_requests(db)?;
     db.execute("INSERT OR IGNORE INTO app_users(name,role,machine_id,created_at) VALUES('Local director','director','local',unixepoch())", [])?;
     let id: i64 = db.query_row("SELECT id FROM app_users WHERE name='Local director' AND machine_id='local'", [], |r| r.get(0))?;
     db.execute("INSERT OR IGNORE INTO current_user(user_id,app_user_id) VALUES(1,?1)", [id])?;
@@ -82,6 +104,7 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
 pub fn migrate_tx(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute_batch(schema_sql())?;
     add_pin_columns(tx)?;
+    migrate_requests(tx)?;
     tx.execute("INSERT OR IGNORE INTO app_users(name,role,machine_id,created_at) VALUES('Local director','director','local',unixepoch())", [])?;
     let id: i64 = tx.query_row("SELECT id FROM app_users WHERE name='Local director' AND machine_id='local'", [], |r| r.get(0))?;
     tx.execute("INSERT OR IGNORE INTO current_user(user_id,app_user_id) VALUES(1,?1)", [id])?;
@@ -238,53 +261,107 @@ pub fn audit(db: &Connection, action: &str, object_type: &str, object_id: &str, 
 }
 
 pub fn request_cancellation(db: &Connection, document_type: &str, document_id: &str, document_time: i64, reason: &str) -> rusqlite::Result<i64> {
-    migrate(db)?;
-    let closed: Option<String> = db.query_row("SELECT period_key FROM period_closures WHERE status='closed' AND ?1>=from_ts AND ?1<to_ts LIMIT 1", [document_time], |r| r.get(0)).optional()?;
-    if let Some(period)=closed { return Err(rusqlite::Error::InvalidParameterName(format!("Kỳ {period} đã khóa; không thể yêu cầu hủy phiếu trong kỳ."))); }
-    let actor=current_actor(db)?;
-    if actor.role == DIRECTOR { return Err(rusqlite::Error::InvalidParameterName("Giám đốc phải duyệt trực tiếp trong giao dịch hủy.".into())); }
-    db.execute("INSERT INTO cancellation_requests(document_type,document_id,document_time,requested_by,status,reason) VALUES(?1,?2,?3,?4,'pending',?5)", params![document_type,document_id,document_time,actor.id,reason])?;
-    let id=db.last_insert_rowid();
-    audit(db,"request_cancellation",document_type,document_id,&format!("{{\"request_id\":{id}}}"))?;
-    Ok(id)
+    let id=document_id.parse().map_err(|_|invalid("Mã phiếu không hợp lệ."))?;
+    let tx=db.unchecked_transaction()?;
+    let request=request_correction_tx(&tx,document_type,id,document_time,None,reason)?;
+    tx.commit()?;
+    Ok(request)
+}
+
+fn invalid(message:&str)->rusqlite::Error {rusqlite::Error::InvalidParameterName(message.into())}
+
+// Only these fixed identifiers may enter the document-time lookup.
+pub(crate) fn original_time(db:&Connection,kind:&str,id:i64)->rusqlite::Result<i64> {
+    let (table,column)=match kind {
+        "sale"=>("sales","document_time"),"purchase"=>("purchases","document_time"),
+        "transfer"=>("transfers","document_time"),"expense"=>("expenses","expense_time"),
+        "customer_payment"=>("customer_payments","payment_time"),"supplier_payment"=>("supplier_payments","payment_time"),
+        "customer_opening_payment"=>("customer_opening_payments","payment_time"),
+        "supplier_opening_payment"=>("supplier_opening_payments","payment_time"),
+        _=>return Err(invalid("Loại phiếu sửa/hủy chưa được hỗ trợ.")),
+    };
+    let (time,status):(i64,String)=db.query_row(&format!("SELECT {column},status FROM {table} WHERE id=?1"),[id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?.ok_or_else(||invalid("Không tìm thấy phiếu gốc."))?;
+    if status=="cancelled" {return Err(invalid("Phiếu đã hủy."))}
+    if kind=="sale" {crate::sales::guard_no_dependent_returns(db,id)?;}
+    Ok(time)
+}
+
+pub(crate) fn guard_correction_tx(tx:&Transaction<'_>,kind:&str,id:i64,time:i64)->rusqlite::Result<i64> {
+    let original=original_time(tx,kind,id)?;
+    guard_document_time_tx(tx,original)?;
+    guard_document_time_tx(tx,time)?;
+    Ok(original)
+}
+fn request_correction_tx(tx:&Transaction<'_>,kind:&str,id:i64,time:i64,replacement:Option<&serde_json::Value>,reason:&str)->rusqlite::Result<i64> {
+    let original=guard_correction_tx(tx,kind,id,time)?;
+    let actor=current_actor(tx)?;
+    if actor.role!=ACCOUNTANT {return Err(invalid("Giám đốc phải duyệt trực tiếp trong giao dịch hủy."))}
+    let pending:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM cancellation_requests WHERE document_type=?1 AND document_id=?2 AND status='pending')",params![kind,id.to_string()],|r|r.get(0))?;
+    if pending {return Err(invalid("Phiếu đã có yêu cầu chờ Giám đốc duyệt."))}
+    tx.execute("INSERT INTO cancellation_requests(document_type,document_id,document_time,requested_by,status,reason,action,replacement_json) VALUES(?1,?2,?3,?4,'pending',?5,?6,?7)",params![kind,id.to_string(),original,actor.id,reason,if replacement.is_some(){"replace"}else{"cancel"},replacement.map(serde_json::Value::to_string)])?;
+    let request=tx.last_insert_rowid();
+    audit_tx(tx,"request_cancellation",kind,&id.to_string(),&serde_json::json!({"request_id":request,"action":if replacement.is_some(){"replace"}else{"cancel"}}).to_string())?;
+    Ok(request)
+}
+
+pub(crate) fn correct_document(db:&mut Connection,kind:&str,id:i64,time:i64,replacement:Option<serde_json::Value>)->rusqlite::Result<Option<i64>> {
+    let tx=db.transaction()?;
+    let actor=current_actor(&tx)?;
+    if actor.role==ACCOUNTANT {
+        request_correction_tx(&tx,kind,id,time,replacement.as_ref(),"Kế toán yêu cầu sửa/hủy")?;
+        tx.commit()?;
+        return Err(invalid("Đã gửi yêu cầu sửa/hủy; chờ Giám đốc duyệt."));
+    }
+    require_director_tx(&tx)?;
+    let original=guard_correction_tx(&tx,kind,id,time)?;
+    let result=crate::sync::execute_correction_tx(&tx,kind,id,time,replacement.as_ref())?;
+    tx.execute("INSERT INTO cancellation_requests(document_type,document_id,document_time,requested_by,status,decided_by,decided_at,action,replacement_json) VALUES(?1,?2,?3,?4,'approved',?4,?5,?6,?7)",params![kind,id.to_string(),original,actor.id,time,if replacement.is_some(){"replace"}else{"cancel"},replacement.map(|r|r.to_string())])?;
+    audit_tx(&tx,"approve_cancellation",kind,&id.to_string(),"{\"direct\":true}")?;
+    tx.commit()?;
+    Ok(result)
 }
 
 pub fn list_cancellation_requests(db: &Connection) -> rusqlite::Result<Vec<serde_json::Value>> {
     migrate(db)?;
-    let mut s=db.prepare("SELECT r.id,r.document_type,r.document_id,r.document_time,u.name,r.requested_at,r.status,COALESCE(d.name,''),COALESCE(r.decided_at,0),COALESCE(r.reason,'') FROM cancellation_requests r JOIN app_users u ON u.id=r.requested_by LEFT JOIN app_users d ON d.id=r.decided_by ORDER BY r.id")?;
-    let rows=s.query_map([],|r| Ok(serde_json::json!({"id":r.get::<_,i64>(0)?,"document_type":r.get::<_,String>(1)?,"document_id":r.get::<_,String>(2)?,"document_time":r.get::<_,i64>(3)?,"requested_by":r.get::<_,String>(4)?,"requested_at":r.get::<_,i64>(5)?,"status":r.get::<_,String>(6)?,"decided_by":r.get::<_,String>(7)?,"decided_at":r.get::<_,i64>(8)?,"reason":r.get::<_,String>(9)?})))?.collect(); rows
+    let mut s=db.prepare("SELECT r.id,r.document_type,r.document_id,r.document_time,u.name,r.requested_at,r.status,COALESCE(d.name,''),COALESCE(r.decided_at,0),COALESCE(r.reason,''),r.action FROM cancellation_requests r JOIN app_users u ON u.id=r.requested_by LEFT JOIN app_users d ON d.id=r.decided_by ORDER BY r.id")?;
+    let rows=s.query_map([],|r| Ok(serde_json::json!({"id":r.get::<_,i64>(0)?,"document_type":r.get::<_,String>(1)?,"document_id":r.get::<_,String>(2)?,"document_time":r.get::<_,i64>(3)?,"requested_by":r.get::<_,String>(4)?,"requested_at":r.get::<_,i64>(5)?,"status":r.get::<_,String>(6)?,"decided_by":r.get::<_,String>(7)?,"decided_at":r.get::<_,i64>(8)?,"reason":r.get::<_,String>(9)?,"action":r.get::<_,String>(10)?})))?.collect(); rows
 }
 
 pub fn decide_cancellation(db: &mut Connection, request_id: i64, approve: bool, decision_time: i64) -> rusqlite::Result<()> {
     let tx=db.transaction()?;
     let actor=require_director_tx(&tx)?;
-    let (kind,object_id,document_time,status):(String,String,i64,String)=tx.query_row("SELECT document_type,document_id,document_time,status FROM cancellation_requests WHERE id=?1",[request_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
-    if status!="pending" { return Err(rusqlite::Error::InvalidParameterName("Yêu cầu hủy đã được xử lý.".into())); }
+    let (kind,object_id,status,replacement):(String,String,String,Option<String>)=tx.query_row("SELECT document_type,document_id,status,replacement_json FROM cancellation_requests WHERE id=?1",[request_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+    if status!="pending" {return Err(invalid("Yêu cầu hủy đã được xử lý."))}
     if approve {
-        guard_document_time_tx(&tx,document_time)?;
-        match kind.as_str() {
-            "sale" => crate::sales::cancel_sale_tx(&tx,object_id.parse().map_err(|_|rusqlite::Error::InvalidParameterName("Mã phiếu không hợp lệ.".into()))?,decision_time)?,
-            "purchase" => crate::purchasing::cancel_purchase_tx(&tx,object_id.parse().map_err(|_|rusqlite::Error::InvalidParameterName("Mã phiếu không hợp lệ.".into()))?,decision_time)?,
-            _ => return Err(rusqlite::Error::InvalidParameterName("Loại phiếu hủy chưa được hỗ trợ.".into())),
-        }
+        guard_document_time_tx(&tx,decision_time)?;
+        let id=object_id.parse().map_err(|_|invalid("Mã phiếu không hợp lệ."))?;
+        let replacement=replacement.map(|r|serde_json::from_str::<serde_json::Value>(&r).map_err(|_|invalid("Dữ liệu thay thế không hợp lệ."))).transpose()?;
+        crate::sync::execute_correction_tx(&tx,&kind,id,decision_time,replacement.as_ref())?;
     }
-    tx.execute("UPDATE cancellation_requests SET status=?1,decided_by=?2,decided_at=unixepoch() WHERE id=?3",params![if approve{"approved"}else{"rejected"},actor.id,request_id])?;
-    audit_tx(&tx,if approve{"approve_cancellation"}else{"reject_cancellation"},&kind,&object_id,&format!("{{\"request_id\":{request_id}}}"))?;
+    tx.execute("UPDATE cancellation_requests SET status=?1,decided_by=?2,decided_at=?3 WHERE id=?4",params![if approve{"approved"}else{"rejected"},actor.id,decision_time,request_id])?;
+    audit_tx(&tx,if approve{"approve_cancellation"}else{"reject_cancellation"},&kind,&object_id,&serde_json::json!({"request_id":request_id}).to_string())?;
     tx.commit()
 }
 
 pub fn close_period(db: &Connection, period_key: &str, from_ts: i64, to_ts: i64) -> rusqlite::Result<()> {
-    let actor=require_director(db)?;
-    if to_ts<=from_ts { return Err(rusqlite::Error::InvalidParameterName("Khoảng kỳ không hợp lệ.".into())); }
-    db.execute("INSERT INTO period_closures(period_key,from_ts,to_ts,status,closed_at,closed_by) VALUES(?1,?2,?3,'closed',unixepoch(),?4) ON CONFLICT(period_key) DO UPDATE SET from_ts=excluded.from_ts,to_ts=excluded.to_ts,status='closed',closed_at=unixepoch(),closed_by=excluded.closed_by,reopened_at=NULL,reopened_by=NULL", params![period_key,from_ts,to_ts,actor.id])?;
-    audit(db,"close_period","period",period_key,"{}")
+    let tx=db.unchecked_transaction()?;
+    let actor=require_director_tx(&tx)?;
+    if to_ts<=from_ts {return Err(invalid("Khoảng kỳ không hợp lệ."))}
+    let conflicting:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM period_closures WHERE period_key=?1 AND status='closed' AND (from_ts!=?2 OR to_ts!=?3))",params![period_key,from_ts,to_ts],|r|r.get(0))?;
+    if conflicting {return Err(invalid("Kỳ đã khóa với khoảng ngày khác; phải mở kỳ trước."))}
+    tx.execute("INSERT INTO period_closures(period_key,from_ts,to_ts,status,closed_at,closed_by) VALUES(?1,?2,?3,'closed',unixepoch(),?4) ON CONFLICT(period_key) DO UPDATE SET from_ts=excluded.from_ts,to_ts=excluded.to_ts,status='closed',closed_at=unixepoch(),closed_by=excluded.closed_by,reopened_at=NULL,reopened_by=NULL",params![period_key,from_ts,to_ts,actor.id])?;
+    audit_tx(&tx,"close_period","period",period_key,&serde_json::json!({"from_ts":from_ts,"to_ts":to_ts}).to_string())?;
+    tx.commit()
 }
 
 pub fn reopen_period(db: &Connection, period_key: &str) -> rusqlite::Result<()> {
-    let actor=require_director(db)?;
-    let changed=db.execute("UPDATE period_closures SET status='open',reopened_at=unixepoch(),reopened_by=?1 WHERE period_key=?2 AND status='closed'", params![actor.id,period_key])?;
-    if changed==0 { return Err(rusqlite::Error::InvalidParameterName("Kỳ không tồn tại hoặc đã mở.".into())); }
-    audit(db,"reopen_period","period",period_key,"{}")
+    let tx=db.unchecked_transaction()?;
+    let actor=require_director_tx(&tx)?;
+    let range:Option<(i64,i64)>=tx.query_row("SELECT from_ts,to_ts FROM period_closures WHERE period_key=?1 AND status='closed'",[period_key],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+    let (from_ts,to_ts)=range.ok_or_else(||invalid("Kỳ không tồn tại hoặc đã mở."))?;
+    tx.execute("UPDATE period_closures SET status='open',reopened_at=unixepoch(),reopened_by=?1 WHERE period_key=?2",params![actor.id,period_key])?;
+    audit_tx(&tx,"reopen_period","period",period_key,&serde_json::json!({"from_ts":from_ts,"to_ts":to_ts}).to_string())?;
+    tx.commit()
 }
 
 pub fn list_audit(db: &Connection) -> rusqlite::Result<Vec<serde_json::Value>> {

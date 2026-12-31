@@ -385,3 +385,58 @@ fn gate5_restore_preserves_multiplicity_of_identical_audit_events() {
     restore(&mut current, &backup.path, None, 102).unwrap();
     assert_eq!(current.query_row::<i64,_,_>("SELECT COUNT(*) FROM audit_log WHERE action='fake_repeated'", [], |r| r.get(0)).unwrap(), 2);
 }
+
+#[test]
+fn gate5c_restore_newer_paid_refund_is_atomic_and_cannot_confirm_twice() {
+    let (mut newer, _) = fixture("newer-paid-refund");
+    let global = "FAKE-REFUND-20000";
+    newer.execute("INSERT INTO sync_refunds(global_id,kind,party_id,amount,status,created_at,paid_at) VALUES(?1,'customer_payment',1,20000,'pending',100,NULL)", [global]).unwrap();
+    let before_paid = backup_now(&newer, 102).unwrap();
+    let source = validate_source(Path::new(&before_paid.path)).unwrap();
+    let mut current = Connection::open_in_memory().unwrap();
+    Backup::new(&source, &mut current).unwrap()
+        .run_to_completion(128, Duration::from_millis(1), None).unwrap();
+    login(&current, "1234");
+    sync::mark_sync_refund_paid(&mut newer, global, 103).unwrap();
+    let after_paid = backup_now(&newer, 104).unwrap();
+
+    let tables: Vec<String> = current.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
+        .unwrap().query_map([], |r| r.get(0)).unwrap()
+        .collect::<rusqlite::Result<_>>().unwrap();
+    let before: Vec<_> = tables.iter().map(|t| rows(&current, t)).collect();
+    let restored = restore(&mut current, &after_paid.path, None, 105);
+    let state: (String, Option<i64>) = current.query_row(
+        "SELECT status,paid_at FROM sync_refunds WHERE global_id=?1", [global],
+        |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert!(restored.is_err(),
+        "restore of newer paid refund into pending database was accepted: status={}, paid_at={:?}, audit_rows={}",
+        state.0, state.1, count(&current, "audit_log"));
+    assert!(restored.unwrap_err().to_string().contains("xung đột lịch sử tại sync_refunds"));
+    for (i, table) in tables.iter().enumerate() {
+        assert!(rows(&current, table) == before[i], "rejected restore changed {table}");
+    }
+    assert_eq!(state, ("pending".into(), None));
+
+    // The rejection confirmed nothing: one legitimate confirmation is still
+    // permitted, and the next must write nothing anywhere.
+    sync::mark_sync_refund_paid(&mut current, global, 106).unwrap();
+    let before_second: Vec<_> = tables.iter().map(|t| rows(&current, t)).collect();
+    assert!(sync::mark_sync_refund_paid(&mut current, global, 107).is_err(),
+        "second refund confirmation was accepted");
+    for (i, table) in tables.iter().enumerate() {
+        assert!(rows(&current, table) == before_second[i], "second confirmation changed {table}");
+    }
+
+    // Reverse direction: an older pending snapshot restored into the paid
+    // database must keep paid/paid_at, never resurrect pending, and a repeat
+    // restore plus repeat confirmation stay harmless.
+    restore(&mut newer, &before_paid.path, None, 108).unwrap();
+    login(&newer, "1234");
+    restore(&mut newer, &before_paid.path, None, 109).unwrap();
+    login(&newer, "1234");
+    let state: (String, Option<i64>) = newer.query_row(
+        "SELECT status,paid_at FROM sync_refunds WHERE global_id=?1", [global],
+        |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(state, ("paid".into(), Some(103)));
+    assert!(sync::mark_sync_refund_paid(&mut newer, global, 110).is_err());
+}

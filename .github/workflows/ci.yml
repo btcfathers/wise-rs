@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, codex/gate5-restore-cancel]
+    branches: [main, codex/gate5-restore-cancel, codex/gate5-refund-restore]
   pull_request:
 
 jobs:

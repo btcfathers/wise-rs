@@ -151,7 +151,19 @@ fn mutable_column(table: &str, column: &str, incoming: &rusqlite::types::Value, 
         "sync_processed" => column == "result_json",
         "sync_cancellations" => column == "applied",
         "sync_conflicts" => matches!(column, "status" | "resolution" | "applied_amount" | "excess_amount" | "resolved_at"),
-        "sync_refunds" => matches!(column, "status" | "paid_at"),
+        "sync_refunds" => {
+            // Same rule as documents: an older pending snapshot may lag a
+            // retained paid refund, but a newer paid snapshot cannot merge
+            // into a pending row or the refund could be confirmed twice.
+            match column {
+                "status" => matches!((incoming, current),
+                    (rusqlite::types::Value::Text(old), rusqlite::types::Value::Text(new))
+                    if old == "pending" && new == "paid"),
+                "paid_at" => matches!((incoming, current),
+                    (rusqlite::types::Value::Null, rusqlite::types::Value::Integer(_))),
+                _ => false,
+            }
+        },
         "cancellation_requests" => matches!(column, "status" | "decided_by" | "decided_at" | "reason"),
         // These tables represent current configuration/derived state, not history.
         "app_users" => !matches!(column, "id" | "name" | "machine_id"),

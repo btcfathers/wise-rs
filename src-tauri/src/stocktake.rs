@@ -83,11 +83,17 @@ fn total_value(quantity_milli: i64, unit_cost: i64) -> Result<i64, rusqlite::Err
 fn actor(db: &Connection) -> rusqlite::Result<crate::governance::Actor> { crate::governance::current_actor(db) }
 
 pub fn create_stocktake(db: &mut Connection, document_id: &str, kind: &str, document_time: i64, reason: &str, lines: Vec<StocktakeLine>) -> rusqlite::Result<StocktakeResult> {
+    let tx=db.transaction()?;
+    let result=create_stocktake_tx(&tx,document_id,kind,document_time,reason,lines)?;
+    tx.commit()?; Ok(result)
+}
+
+pub(crate) fn create_stocktake_tx(tx: &rusqlite::Transaction<'_>, document_id: &str, kind: &str, document_time: i64, reason: &str, lines: Vec<StocktakeLine>) -> rusqlite::Result<StocktakeResult> {
     if document_id.trim().is_empty() || reason.trim().is_empty() || !matches!(kind, "opening" | "periodic") || lines.is_empty() {
         return Err(error("Kiểm kê cần mã phiếu, lý do, loại hợp lệ và ít nhất một dòng."));
     }
-    let actor = actor(db)?;
-    let tx = db.transaction()?;
+    let actor = actor(tx)?;
+    if kind == "opening" { crate::governance::require_director_tx(tx)?; }
     crate::governance::guard_document_time_tx(&tx, document_time)?;
     if tx.query_row::<Option<i64>,_,_>("SELECT id FROM stocktake_documents WHERE document_id=?1", [document_id], |r| r.get(0)).optional()?.is_some() {
         return Err(error("Phiếu kiểm kê đã tồn tại; không ghi lặp."));
@@ -115,7 +121,6 @@ pub fn create_stocktake(db: &mut Connection, document_id: &str, kind: &str, docu
     }
     crate::purchasing::rebuild_balances(&tx)?;
     crate::governance::audit_tx(&tx, if kind == "opening" { "create_opening_stocktake" } else { "create_stocktake_adjustment" }, "stocktake", document_id, &format!("{{\"lines\":{adjustment_lines}}}"))?;
-    tx.commit()?;
     Ok(StocktakeResult { document_id: document_id.into(), kind: kind.into(), adjustment_lines })
 }
 

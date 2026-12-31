@@ -174,11 +174,18 @@ pub(crate) fn read_stock_ledger(db:&Connection)->rusqlite::Result<Vec<LedgerEntr
     Ok(entries)
 }
 
+pub(crate) fn replace_purchase_tx(tx:&Transaction<'_>,old:i64,supplier:i64,time:i64,basis:&str,freight:i64,discount:i64,paid:i64,lines:Vec<PurchaseInputLine>)->rusqlite::Result<i64>{
+    crate::governance::require_director_tx(tx)?;
+    cancel_purchase_tx(tx,old,time)?;
+    create_purchase_tx(tx,supplier,time,basis,freight,discount,paid,lines)
+}
+
 pub(crate) fn rebuild_balances(db:&Connection)->rusqlite::Result<()> {
     let entries=read_stock_ledger(db)?;
     let replay=cost::replay_ledger(&entries).map_err(|e|rusqlite::Error::InvalidParameterName(format!("Không thể phát lại sổ kho: {e:?}")))?;
     db.execute("DELETE FROM stock_balances",[])?;
     for ((warehouse,product),b) in replay.balances { db.execute("INSERT INTO stock_balances(product_id,warehouse_id,quantity,value) VALUES(?1,?2,?3,?4)",params![product.parse::<i64>().map_err(|_|rusqlite::Error::InvalidQuery)?,warehouse.parse::<i64>().map_err(|_|rusqlite::Error::InvalidQuery)?,b.quantity,b.value])?; }
+    crate::sync::apply_stock_adjustments(db)?;
     Ok(())
 }
 

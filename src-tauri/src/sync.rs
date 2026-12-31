@@ -5,6 +5,10 @@ use std::{io::{Read,Write},net::{TcpListener,TcpStream,SocketAddr},time::Duratio
 use serde::{Deserialize, Serialize};
 
 pub const PROTOCOL_VERSION: i64 = 1;
+pub const PUSH_MAX_DOCUMENTS: usize = 50;
+pub const PUSH_MAX_BYTES: usize = 32 * 1024;
+pub const PULL_MAX_ROWS: usize = 100;
+pub const PULL_MAX_BYTES: usize = 48 * 1024;
 pub const MIN_SUPPORTED_PROTOCOL_VERSION: i64 = PROTOCOL_VERSION - 1;
 
 #[cfg(test)]
@@ -32,6 +36,7 @@ pub struct QueuedDocument {
 #[derive(Clone, Debug, Serialize)]
 pub struct SyncStatus {
     pub pending: i64,
+    pub conflicts: i64,
     pub last_success_at: Option<i64>,
     pub stock_snapshot_at: Option<i64>,
     pub role: String,
@@ -42,7 +47,7 @@ pub struct NegativeStock { pub product_code: String, pub product_name: String, p
 
 pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch("PRAGMA foreign_keys=ON;
-    CREATE TABLE IF NOT EXISTS sync_outbox(global_id TEXT PRIMARY KEY,device_id TEXT NOT NULL,printed_number TEXT NOT NULL UNIQUE,document_type TEXT NOT NULL,payload_json TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN('pending','sent','acked','failed')),attempts INTEGER NOT NULL DEFAULT 0,last_error TEXT,created_at INTEGER NOT NULL,document_time INTEGER NOT NULL,warehouse_confirmation TEXT NOT NULL DEFAULT 'not_required' CHECK(warehouse_confirmation IN('not_required','awaiting','confirmed')));
+    CREATE TABLE IF NOT EXISTS sync_outbox(global_id TEXT PRIMARY KEY,device_id TEXT NOT NULL,printed_number TEXT NOT NULL UNIQUE,document_type TEXT NOT NULL,payload_json TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN('pending','sent','acked','failed','conflict')),attempts INTEGER NOT NULL DEFAULT 0,last_error TEXT,created_at INTEGER NOT NULL,document_time INTEGER NOT NULL,warehouse_confirmation TEXT NOT NULL DEFAULT 'not_required' CHECK(warehouse_confirmation IN('not_required','awaiting','confirmed')));
     CREATE INDEX IF NOT EXISTS sync_outbox_pending_idx ON sync_outbox(status,created_at);
     CREATE TABLE IF NOT EXISTS sync_processed(global_id TEXT PRIMARY KEY,device_id TEXT NOT NULL,received_at INTEGER NOT NULL,result_json TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS sync_devices(device_id TEXT PRIMARY KEY,token_hash TEXT NOT NULL,revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN(0,1)),created_at INTEGER NOT NULL);
@@ -52,7 +57,8 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
     CREATE TABLE IF NOT EXISTS sync_negative_stock(product_code TEXT NOT NULL,warehouse_code TEXT NOT NULL,quantity_milli INTEGER NOT NULL,product_name TEXT NOT NULL,warehouse_name TEXT NOT NULL,PRIMARY KEY(product_code,warehouse_code));
     CREATE TABLE IF NOT EXISTS sync_local_documents(local_type TEXT NOT NULL,local_id INTEGER NOT NULL,global_id TEXT NOT NULL UNIQUE,PRIMARY KEY(local_type,local_id));
     CREATE TABLE IF NOT EXISTS sync_cancellations(cancel_global_id TEXT PRIMARY KEY,original_global_id TEXT NOT NULL,document_type TEXT NOT NULL,document_time INTEGER NOT NULL,applied INTEGER NOT NULL DEFAULT 0 CHECK(applied IN(0,1)),UNIQUE(original_global_id,document_type));
-    INSERT OR IGNORE INTO sync_state(key,value) SELECT 'device_id',upper(substr(hex(randomblob(4)),1,8));")
+    INSERT OR IGNORE INTO sync_state(key,value) SELECT 'device_id',upper(substr(hex(randomblob(4)),1,8));")?;
+    migrate_item5(db)
 }
 
 fn next_identity(tx:&Transaction<'_>,_time:i64)->rusqlite::Result<(String,String,String)> {
@@ -65,7 +71,7 @@ fn next_identity(tx:&Transaction<'_>,_time:i64)->rusqlite::Result<(String,String
 }
 
 pub fn create_sale_and_enqueue(db:&mut Connection,customer_id:i64,tier:&str,time:i64,discount:i64,paid:i64,lines:Vec<crate::sales::SaleInputLine>)->rusqlite::Result<i64>{
-    let tx=db.transaction()?;let id=crate::sales::create_sale_tx(&tx,customer_id,tier,time,discount,paid,lines)?;
+    let tx=db.transaction()?;begin_delta(&tx)?;let id=crate::sales::create_sale_tx(&tx,customer_id,tier,time,discount,paid,lines)?;
     let (global,printed,device)=next_identity(&tx,time)?;
     let mut payload=sale_payload(&tx,id)?;
     let home:Option<String>=tx.query_row("SELECT value FROM sync_state WHERE key='home_warehouse_code'",[],|r|r.get(0)).optional()?;
@@ -77,7 +83,7 @@ pub fn create_sale_and_enqueue(db:&mut Connection,customer_id:i64,tier:&str,time
 }
 
 pub fn create_purchase_and_enqueue(db:&mut Connection,supplier_id:i64,time:i64,basis:&str,freight:i64,discount:i64,paid:i64,lines:Vec<crate::purchasing::PurchaseInputLine>)->rusqlite::Result<i64>{
-    let tx=db.transaction()?;let id=crate::purchasing::create_purchase_tx(&tx,supplier_id,time,basis,freight,discount,paid,lines)?;
+    let tx=db.transaction()?;begin_delta(&tx)?;let id=crate::purchasing::create_purchase_tx(&tx,supplier_id,time,basis,freight,discount,paid,lines)?;
     let (global,printed,device)=next_identity(&tx,time)?;
     let payload=purchase_payload(&tx,id)?;
     enqueue_tx(&tx,&QueuedDocument{global_id:global.clone(),printed_number:printed,device_id:device,document_type:"purchase".into(),payload,document_time:time},false)?;
@@ -85,22 +91,22 @@ pub fn create_purchase_and_enqueue(db:&mut Connection,supplier_id:i64,time:i64,b
     tx.commit()?;Ok(id)
 }
 
-pub fn create_customer_payment_and_enqueue(db:&mut Connection,sale_id:i64,time:i64,amount:i64)->rusqlite::Result<i64>{let tx=db.transaction()?;let(g,printed,device)=next_identity(&tx,time)?;let id=crate::ledgers::create_customer_payment_tx(&tx,&g,sale_id,time,amount)?;let (code,name):(String,String)=tx.query_row("SELECT c.code,c.name FROM sales s JOIN customers c ON c.id=s.customer_id WHERE s.id=?1",[sale_id],|r|Ok((r.get(0)?,r.get(1)?)))?;let original:Option<String>=tx.query_row("SELECT global_id FROM sync_local_documents WHERE local_type='sale' AND local_id=?1",[sale_id],|r|r.get(0)).optional()?;let payload=serde_json::json!({"customer_code":code,"customer_name":name,"sale_global_id":original,"amount":amount,"payment_time":time});enqueue_tx(&tx,&QueuedDocument{global_id:g.clone(),printed_number:printed,device_id:device,document_type:"customer_payment".into(),payload,document_time:time},false)?;tx.execute("INSERT INTO sync_local_documents(local_type,local_id,global_id) VALUES('customer_payment',?1,?2)",params![id,g])?;tx.commit()?;Ok(id)}
-pub fn create_supplier_payment_and_enqueue(db:&mut Connection,purchase_id:i64,time:i64,amount:i64)->rusqlite::Result<i64>{let tx=db.transaction()?;let(g,printed,device)=next_identity(&tx,time)?;let id=crate::ledgers::create_supplier_payment_tx(&tx,&g,purchase_id,time,amount)?;let (code,name):(String,String)=tx.query_row("SELECT s.code,s.name FROM purchases p JOIN suppliers s ON s.id=p.supplier_id WHERE p.id=?1",[purchase_id],|r|Ok((r.get(0)?,r.get(1)?)))?;let original:Option<String>=tx.query_row("SELECT global_id FROM sync_local_documents WHERE local_type='purchase' AND local_id=?1",[purchase_id],|r|r.get(0)).optional()?;let payload=serde_json::json!({"supplier_code":code,"supplier_name":name,"purchase_global_id":original,"amount":amount,"payment_time":time});enqueue_tx(&tx,&QueuedDocument{global_id:g.clone(),printed_number:printed,device_id:device,document_type:"supplier_payment".into(),payload,document_time:time},false)?;tx.execute("INSERT INTO sync_local_documents(local_type,local_id,global_id) VALUES('supplier_payment',?1,?2)",params![id,g])?;tx.commit()?;Ok(id)}
-pub fn create_expense_and_enqueue(db:&mut Connection,input:crate::ledgers::ExpenseInput)->rusqlite::Result<i64>{let tx=db.transaction()?;let(g,printed,device)=next_identity(&tx,input.expense_time)?;let id=crate::ledgers::create_expense_tx(&tx,&g,&input)?;let payload=serde_json::json!({"expense_type":input.expense_type,"expense_time":input.expense_time,"amount":input.amount,"memo":input.memo});enqueue_tx(&tx,&QueuedDocument{global_id:g.clone(),printed_number:printed,device_id:device,document_type:"expense".into(),payload,document_time:input.expense_time},false)?;tx.execute("INSERT INTO sync_local_documents(local_type,local_id,global_id) VALUES('expense',?1,?2)",params![id,g])?;tx.commit()?;Ok(id)}
+pub fn create_customer_payment_and_enqueue(db:&mut Connection,sale_id:i64,time:i64,amount:i64)->rusqlite::Result<i64>{let tx=db.transaction()?;begin_delta(&tx)?;let(g,printed,device)=next_identity(&tx,time)?;let id=crate::ledgers::create_customer_payment_tx(&tx,&g,sale_id,time,amount)?;let (code,name):(String,String)=tx.query_row("SELECT c.code,c.name FROM sales s JOIN customers c ON c.id=s.customer_id WHERE s.id=?1",[sale_id],|r|Ok((r.get(0)?,r.get(1)?)))?;let original:Option<String>=tx.query_row("SELECT global_id FROM sync_local_documents WHERE local_type='sale' AND local_id=?1",[sale_id],|r|r.get(0)).optional()?;let payload=serde_json::json!({"customer_code":code,"customer_name":name,"sale_global_id":original,"amount":amount,"payment_time":time});enqueue_tx(&tx,&QueuedDocument{global_id:g.clone(),printed_number:printed,device_id:device,document_type:"customer_payment".into(),payload,document_time:time},false)?;tx.execute("INSERT INTO sync_local_documents(local_type,local_id,global_id) VALUES('customer_payment',?1,?2)",params![id,g])?;tx.commit()?;Ok(id)}
+pub fn create_supplier_payment_and_enqueue(db:&mut Connection,purchase_id:i64,time:i64,amount:i64)->rusqlite::Result<i64>{let tx=db.transaction()?;begin_delta(&tx)?;let(g,printed,device)=next_identity(&tx,time)?;let id=crate::ledgers::create_supplier_payment_tx(&tx,&g,purchase_id,time,amount)?;let (code,name):(String,String)=tx.query_row("SELECT s.code,s.name FROM purchases p JOIN suppliers s ON s.id=p.supplier_id WHERE p.id=?1",[purchase_id],|r|Ok((r.get(0)?,r.get(1)?)))?;let original:Option<String>=tx.query_row("SELECT global_id FROM sync_local_documents WHERE local_type='purchase' AND local_id=?1",[purchase_id],|r|r.get(0)).optional()?;let payload=serde_json::json!({"supplier_code":code,"supplier_name":name,"purchase_global_id":original,"amount":amount,"payment_time":time});enqueue_tx(&tx,&QueuedDocument{global_id:g.clone(),printed_number:printed,device_id:device,document_type:"supplier_payment".into(),payload,document_time:time},false)?;tx.execute("INSERT INTO sync_local_documents(local_type,local_id,global_id) VALUES('supplier_payment',?1,?2)",params![id,g])?;tx.commit()?;Ok(id)}
+pub fn create_expense_and_enqueue(db:&mut Connection,input:crate::ledgers::ExpenseInput)->rusqlite::Result<i64>{let tx=db.transaction()?;begin_delta(&tx)?;let(g,printed,device)=next_identity(&tx,input.expense_time)?;let id=crate::ledgers::create_expense_tx(&tx,&g,&input)?;let payload=serde_json::json!({"expense_type":input.expense_type,"expense_time":input.expense_time,"amount":input.amount,"memo":input.memo});enqueue_tx(&tx,&QueuedDocument{global_id:g.clone(),printed_number:printed,device_id:device,document_type:"expense".into(),payload,document_time:input.expense_time},false)?;tx.execute("INSERT INTO sync_local_documents(local_type,local_id,global_id) VALUES('expense',?1,?2)",params![id,g])?;tx.commit()?;Ok(id)}
 
-fn cancel_payment_and_enqueue(db:&mut Connection,id:i64,time:i64,kind:&str)->rusqlite::Result<()> {let tx=db.transaction()?;let local_type=if kind=="customer_payment_cancel"{"customer_payment"}else{"supplier_payment"};let original:String=tx.query_row("SELECT global_id FROM sync_local_documents WHERE local_type=?1 AND local_id=?2",params![local_type,id],|r|r.get(0))?;match kind{"customer_payment_cancel"=>crate::ledgers::cancel_customer_payment_tx(&tx,id)?,_=>crate::ledgers::cancel_supplier_payment_tx(&tx,id)?};let(g,p,d)=next_identity(&tx,time)?;enqueue_tx(&tx,&QueuedDocument{global_id:g.clone(),printed_number:p,device_id:d,document_type:kind.into(),payload:serde_json::json!({"original_global_id":original}),document_time:time},false)?;tx.execute("INSERT INTO sync_local_documents(local_type,local_id,global_id) VALUES(?1,?2,?3)",params![kind,id,g])?;tx.commit()}
+fn cancel_payment_and_enqueue(db:&mut Connection,id:i64,time:i64,kind:&str)->rusqlite::Result<()> {let tx=db.transaction()?;begin_delta(&tx)?;let local_type=if kind=="customer_payment_cancel"{"customer_payment"}else{"supplier_payment"};let original:String=tx.query_row("SELECT global_id FROM sync_local_documents WHERE local_type=?1 AND local_id=?2",params![local_type,id],|r|r.get(0))?;match kind{"customer_payment_cancel"=>crate::ledgers::cancel_customer_payment_tx(&tx,id)?,_=>crate::ledgers::cancel_supplier_payment_tx(&tx,id)?};let(g,p,d)=next_identity(&tx,time)?;enqueue_tx(&tx,&QueuedDocument{global_id:g.clone(),printed_number:p,device_id:d,document_type:kind.into(),payload:serde_json::json!({"original_global_id":original}),document_time:time},false)?;tx.execute("INSERT INTO sync_local_documents(local_type,local_id,global_id) VALUES(?1,?2,?3)",params![kind,id,g])?;tx.commit()}
 pub fn cancel_customer_payment_and_enqueue(db:&mut Connection,id:i64,time:i64)->rusqlite::Result<()> {cancel_payment_and_enqueue(db,id,time,"customer_payment_cancel")}
 pub fn cancel_supplier_payment_and_enqueue(db:&mut Connection,id:i64,time:i64)->rusqlite::Result<()> {cancel_payment_and_enqueue(db,id,time,"supplier_payment_cancel")}
-pub fn cancel_expense_and_enqueue(db:&mut Connection,id:i64,time:i64)->rusqlite::Result<()> {let tx=db.transaction()?;let original:String=tx.query_row("SELECT global_id FROM sync_local_documents WHERE local_type='expense' AND local_id=?1",[id],|r|r.get(0))?;crate::ledgers::cancel_expense_tx(&tx,id)?;let(g,p,d)=next_identity(&tx,time)?;enqueue_tx(&tx,&QueuedDocument{global_id:g.clone(),printed_number:p,device_id:d,document_type:"expense_cancel".into(),payload:serde_json::json!({"original_global_id":original}),document_time:time},false)?;tx.execute("INSERT INTO sync_local_documents(local_type,local_id,global_id) VALUES('expense_cancel',?1,?2)",params![id,g])?;tx.commit()}
+pub fn cancel_expense_and_enqueue(db:&mut Connection,id:i64,time:i64)->rusqlite::Result<()> {let tx=db.transaction()?;begin_delta(&tx)?;let original:String=tx.query_row("SELECT global_id FROM sync_local_documents WHERE local_type='expense' AND local_id=?1",[id],|r|r.get(0))?;crate::ledgers::cancel_expense_tx(&tx,id)?;let(g,p,d)=next_identity(&tx,time)?;enqueue_tx(&tx,&QueuedDocument{global_id:g.clone(),printed_number:p,device_id:d,document_type:"expense_cancel".into(),payload:serde_json::json!({"original_global_id":original}),document_time:time},false)?;tx.execute("INSERT INTO sync_local_documents(local_type,local_id,global_id) VALUES('expense_cancel',?1,?2)",params![id,g])?;tx.commit()}
 
-pub fn create_transfer_and_enqueue(db:&mut Connection,time:i64,freight:i64,lines:Vec<crate::transfers::TransferLine>)->rusqlite::Result<i64>{let tx=db.transaction()?;let (global,printed,device)=next_identity(&tx,time)?;let id=crate::transfers::create_transfer_tx(&tx,&global,time,freight,lines.clone())?;let payload=serde_json::json!({"freight":freight,"lines":lines.iter().map(|l|{let product:String=tx.query_row("SELECT code FROM products WHERE id=?1",[l.product_id],|r|r.get(0))?;let source:String=tx.query_row("SELECT code FROM warehouses WHERE id=?1",[l.source_warehouse_id],|r|r.get(0))?;let receive:String=tx.query_row("SELECT code FROM warehouses WHERE id=?1",[l.receiving_warehouse_id],|r|r.get(0))?;Ok::<_,rusqlite::Error>(serde_json::json!({"product_code":product,"source_warehouse_code":source,"receiving_warehouse_code":receive,"quantity_milli":l.quantity_milli}))}).collect::<rusqlite::Result<Vec<_>>>()?});enqueue_tx(&tx,&QueuedDocument{global_id:global.clone(),printed_number:printed,device_id:device,document_type:"transfer".into(),payload,document_time:time},true)?;tx.execute("INSERT INTO sync_local_documents(local_type,local_id,global_id) VALUES('transfer',?1,?2)",rusqlite::params![id, global])?;tx.commit()?;Ok(id)}
-pub fn create_return_and_enqueue(db:&mut Connection,time:i64,customer:Option<i64>,kind:&str,lines:Vec<crate::transfers::ReturnLine>)->rusqlite::Result<i64>{let tx=db.transaction()?;let(global,printed,device)=next_identity(&tx,time)?;let id=crate::transfers::create_return_tx(&tx,&global,time,customer,kind,lines.clone())?;let customer_code=if let Some(c)=customer{Some(tx.query_row("SELECT code FROM customers WHERE id=?1",[c],|r|r.get::<_,String>(0))?)}else{None};let payload=serde_json::json!({"kind":kind,"customer_code":customer_code,"lines":lines.iter().map(|l|{let product:String=tx.query_row("SELECT code FROM products WHERE id=?1",[l.product_id],|r|r.get(0))?;let warehouse:String=tx.query_row("SELECT code FROM warehouses WHERE id=?1",[l.warehouse_id],|r|r.get(0))?;let (sale_global,sale_line_index)=if let Some(line_id)=l.original_sale_line_id{let (sale_id,index):(i64,i64)=tx.query_row("SELECT sale_id,(SELECT COUNT(*) FROM sale_lines x WHERE x.sale_id=sl.sale_id AND x.id<sl.id) FROM sale_lines sl WHERE sl.id=?1",[line_id],|r|Ok((r.get(0)?,r.get(1)?)))?;let g:String=tx.query_row("SELECT global_id FROM sync_local_documents WHERE local_type='sale' AND local_id=?1",[sale_id],|r|r.get(0))?;(serde_json::json!(g),serde_json::json!(index))}else{(serde_json::Value::Null,serde_json::Value::Null)};Ok::<_,rusqlite::Error>(serde_json::json!({"product_code":product,"warehouse_code":warehouse,"quantity_milli":l.quantity_milli,"original_sale_global_id":sale_global,"original_sale_line_index":sale_line_index,"damaged":l.damaged}))}).collect::<rusqlite::Result<Vec<_>>>()?});enqueue_tx(&tx,&QueuedDocument{global_id:global.clone(),printed_number:printed,device_id:device,document_type:"return".into(),payload,document_time:time},false)?;tx.execute("INSERT INTO sync_local_documents(local_type,local_id,global_id) VALUES('return',?1,?2)",rusqlite::params![id, global])?;tx.commit()?;Ok(id)}
+pub fn create_transfer_and_enqueue(db:&mut Connection,time:i64,freight:i64,lines:Vec<crate::transfers::TransferLine>)->rusqlite::Result<i64>{let tx=db.transaction()?;begin_delta(&tx)?;let (global,printed,device)=next_identity(&tx,time)?;let id=crate::transfers::create_transfer_tx(&tx,&global,time,freight,lines.clone())?;let payload=serde_json::json!({"freight":freight,"lines":lines.iter().map(|l|{let product:String=tx.query_row("SELECT code FROM products WHERE id=?1",[l.product_id],|r|r.get(0))?;let source:String=tx.query_row("SELECT code FROM warehouses WHERE id=?1",[l.source_warehouse_id],|r|r.get(0))?;let receive:String=tx.query_row("SELECT code FROM warehouses WHERE id=?1",[l.receiving_warehouse_id],|r|r.get(0))?;Ok::<_,rusqlite::Error>(serde_json::json!({"product_code":product,"source_warehouse_code":source,"receiving_warehouse_code":receive,"quantity_milli":l.quantity_milli}))}).collect::<rusqlite::Result<Vec<_>>>()?});enqueue_tx(&tx,&QueuedDocument{global_id:global.clone(),printed_number:printed,device_id:device,document_type:"transfer".into(),payload,document_time:time},true)?;tx.execute("INSERT INTO sync_local_documents(local_type,local_id,global_id) VALUES('transfer',?1,?2)",rusqlite::params![id, global])?;tx.commit()?;Ok(id)}
+pub fn create_return_and_enqueue(db:&mut Connection,time:i64,customer:Option<i64>,kind:&str,lines:Vec<crate::transfers::ReturnLine>)->rusqlite::Result<i64>{let tx=db.transaction()?;begin_delta(&tx)?;let(global,printed,device)=next_identity(&tx,time)?;let id=crate::transfers::create_return_tx(&tx,&global,time,customer,kind,lines.clone())?;let customer_code=if let Some(c)=customer{Some(tx.query_row("SELECT code FROM customers WHERE id=?1",[c],|r|r.get::<_,String>(0))?)}else{None};let payload=serde_json::json!({"kind":kind,"customer_code":customer_code,"lines":lines.iter().map(|l|{let product:String=tx.query_row("SELECT code FROM products WHERE id=?1",[l.product_id],|r|r.get(0))?;let warehouse:String=tx.query_row("SELECT code FROM warehouses WHERE id=?1",[l.warehouse_id],|r|r.get(0))?;let (sale_global,sale_line_index)=if let Some(line_id)=l.original_sale_line_id{let (sale_id,index):(i64,i64)=tx.query_row("SELECT sale_id,(SELECT COUNT(*) FROM sale_lines x WHERE x.sale_id=sl.sale_id AND x.id<sl.id) FROM sale_lines sl WHERE sl.id=?1",[line_id],|r|Ok((r.get(0)?,r.get(1)?)))?;let g:String=tx.query_row("SELECT global_id FROM sync_local_documents WHERE local_type='sale' AND local_id=?1",[sale_id],|r|r.get(0))?;(serde_json::json!(g),serde_json::json!(index))}else{(serde_json::Value::Null,serde_json::Value::Null)};Ok::<_,rusqlite::Error>(serde_json::json!({"product_code":product,"warehouse_code":warehouse,"quantity_milli":l.quantity_milli,"original_sale_global_id":sale_global,"original_sale_line_index":sale_line_index,"damaged":l.damaged}))}).collect::<rusqlite::Result<Vec<_>>>()?});enqueue_tx(&tx,&QueuedDocument{global_id:global.clone(),printed_number:printed,device_id:device,document_type:"return".into(),payload,document_time:time},false)?;tx.execute("INSERT INTO sync_local_documents(local_type,local_id,global_id) VALUES('return',?1,?2)",rusqlite::params![id, global])?;tx.commit()?;Ok(id)}
 
-pub fn confirm_transfer_receipt_and_enqueue(db:&mut Connection,id:i64,time:i64)->rusqlite::Result<()> {let tx=db.transaction()?;let global:String=tx.query_row("SELECT global_id FROM transfers WHERE id=?1",[id],|r|r.get(0))?;crate::transfers::confirm_receipt_tx(&tx,id,time)?;let(g,p,d)=next_identity(&tx,time)?;enqueue_tx(&tx,&QueuedDocument{global_id:g.clone(),printed_number:p,device_id:d,document_type:"transfer_receipt".into(),payload:serde_json::json!({"transfer_global_id":global}),document_time:time},false)?;tx.execute("INSERT INTO sync_local_documents(local_type,local_id,global_id) VALUES('transfer_receipt',?1,?2)",rusqlite::params![id,g])?;tx.commit()}
-pub fn cancel_transfer_and_enqueue(db:&mut Connection,id:i64,time:i64)->rusqlite::Result<()> {let tx=db.transaction()?;let transfer_global:String=tx.query_row("SELECT global_id FROM transfers WHERE id=?1",[id],|r|r.get(0))?;crate::transfers::cancel_transfer_tx(&tx,id,time)?;let(g,p,d)=next_identity(&tx,time)?;enqueue_tx(&tx,&QueuedDocument{global_id:g.clone(),printed_number:p,device_id:d,document_type:"transfer_cancel".into(),payload:serde_json::json!({"transfer_global_id":transfer_global}),document_time:time},false)?;tx.execute("INSERT INTO sync_local_documents(local_type,local_id,global_id) VALUES('transfer_cancel',?1,?2)",rusqlite::params![id,g])?;tx.commit()}
+pub fn confirm_transfer_receipt_and_enqueue(db:&mut Connection,id:i64,time:i64)->rusqlite::Result<()> {let tx=db.transaction()?;begin_delta(&tx)?;let global:String=tx.query_row("SELECT global_id FROM transfers WHERE id=?1",[id],|r|r.get(0))?;crate::transfers::confirm_receipt_tx(&tx,id,time)?;let(g,p,d)=next_identity(&tx,time)?;enqueue_tx(&tx,&QueuedDocument{global_id:g.clone(),printed_number:p,device_id:d,document_type:"transfer_receipt".into(),payload:serde_json::json!({"transfer_global_id":global}),document_time:time},false)?;tx.execute("INSERT INTO sync_local_documents(local_type,local_id,global_id) VALUES('transfer_receipt',?1,?2)",rusqlite::params![id,g])?;tx.commit()}
+pub fn cancel_transfer_and_enqueue(db:&mut Connection,id:i64,time:i64)->rusqlite::Result<()> {let tx=db.transaction()?;begin_delta(&tx)?;let transfer_global:String=tx.query_row("SELECT global_id FROM transfers WHERE id=?1",[id],|r|r.get(0))?;crate::transfers::cancel_transfer_tx(&tx,id,time)?;let(g,p,d)=next_identity(&tx,time)?;enqueue_tx(&tx,&QueuedDocument{global_id:g.clone(),printed_number:p,device_id:d,document_type:"transfer_cancel".into(),payload:serde_json::json!({"transfer_global_id":transfer_global}),document_time:time},false)?;tx.execute("INSERT INTO sync_local_documents(local_type,local_id,global_id) VALUES('transfer_cancel',?1,?2)",rusqlite::params![id,g])?;tx.commit()}
 
-fn enqueue_tx(tx:&Transaction<'_>,doc:&QueuedDocument,awaiting:bool)->rusqlite::Result<()>{let payload=serde_json::to_string(&doc.payload).map_err(|_|rusqlite::Error::InvalidQuery)?;tx.execute("INSERT INTO sync_outbox(global_id,device_id,printed_number,document_type,payload_json,created_at,document_time,warehouse_confirmation) VALUES(?1,?2,?3,?4,?5,unixepoch(),?6,?7)",params![doc.global_id,doc.device_id,doc.printed_number,doc.document_type,payload,doc.document_time,if awaiting{"awaiting"}else{"not_required"}])?;Ok(())}
+fn enqueue_tx(tx:&Transaction<'_>,doc:&QueuedDocument,awaiting:bool)->rusqlite::Result<()>{let payload=serde_json::to_string(&doc.payload).map_err(|_|rusqlite::Error::InvalidQuery)?;tx.execute("INSERT INTO sync_outbox(global_id,device_id,printed_number,document_type,payload_json,created_at,document_time,warehouse_confirmation) VALUES(?1,?2,?3,?4,?5,unixepoch(),?6,?7)",params![doc.global_id,doc.device_id,doc.printed_number,doc.document_type,payload,doc.document_time,if awaiting{"awaiting"}else{"not_required"}])?;record_delta(tx,&doc.global_id)?;Ok(())}
 
 fn sale_payload(db:&Connection,id:i64)->rusqlite::Result<serde_json::Value>{
  let head:(String,String,String,i64,i64,i64,i64,i64)=db.query_row("SELECT c.code,c.name,s.tier,s.subtotal,s.discount,s.total,s.paid,s.document_time FROM sales s JOIN customers c ON c.id=s.customer_id WHERE s.id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?)))?;
@@ -126,34 +132,97 @@ pub fn pending(db: &Connection) -> rusqlite::Result<Vec<QueuedDocument>> {
     let rows=s.query_map([],|r| { let raw:String=r.get(4)?; let payload=serde_json::from_str(&raw).map_err(|_|rusqlite::Error::InvalidQuery)?; Ok(QueuedDocument{global_id:r.get(0)?,printed_number:r.get(1)?,device_id:r.get(2)?,document_type:r.get(3)?,payload,document_time:r.get(5)?}) })?.collect(); rows
 }
 
-pub fn mark_attempt_failed(db:&Connection, global_id:&str, error:&str)->rusqlite::Result<()> { db.execute("UPDATE sync_outbox SET attempts=attempts+1,status='pending',last_error=?1 WHERE global_id=?2 AND status!='acked'",params![error,global_id])?; Ok(()) }
+pub fn mark_attempt_failed(db:&Connection, global_id:&str, error:&str)->rusqlite::Result<()> { db.execute("UPDATE sync_outbox SET attempts=attempts+1,status='pending',last_error=?1 WHERE global_id=?2 AND status IN('pending','sent','failed')",params![error,global_id])?; Ok(()) }
 pub fn acknowledge(db:&Connection, global_id:&str)->rusqlite::Result<()> { db.execute("UPDATE sync_outbox SET status='acked',last_error=NULL WHERE global_id=?1",[global_id])?; Ok(()) }
 pub fn confirm_warehouse(db:&Connection, global_id:&str)->rusqlite::Result<()> { db.execute("UPDATE sync_outbox SET warehouse_confirmation='confirmed' WHERE global_id=?1 AND warehouse_confirmation='awaiting'",[global_id])?; Ok(()) }
 
 pub fn validate_version(version:i64)->Result<(),String>{if version>PROTOCOL_VERSION{Err("Máy chủ hoặc máy khách cần cập nhật để đồng bộ phiếu.".into())}else if version<MIN_SUPPORTED_PROTOCOL_VERSION{Err("Phiên bản giao thức đồng bộ này đã quá cũ; hãy cập nhật ứng dụng.".into())}else{Ok(())}}
 
-pub fn status(db:&Connection,role:&str)->rusqlite::Result<SyncStatus>{let pending:i64=db.query_row("SELECT COUNT(*) FROM sync_outbox WHERE status IN('pending','sent','failed')",[],|r|r.get(0))?;let get=|key:&str|db.query_row("SELECT value FROM sync_state WHERE key=?1",[key],|r|r.get::<_,String>(0)).optional().map(|x|x.and_then(|v|v.parse().ok()));Ok(SyncStatus{pending,last_success_at:get("last_success_at")?,stock_snapshot_at:get("stock_snapshot_at")?,role:role.into()})}
+pub fn status(db:&Connection,role:&str)->rusqlite::Result<SyncStatus>{let pending:i64=db.query_row("SELECT COUNT(*) FROM sync_outbox WHERE status IN('pending','sent','failed')",[],|r|r.get(0))?;let get=|key:&str|db.query_row("SELECT value FROM sync_state WHERE key=?1",[key],|r|r.get::<_,String>(0)).optional().map(|x|x.and_then(|v|v.parse().ok()));Ok(SyncStatus{pending,conflicts:db.query_row("SELECT COUNT(*) FROM (SELECT global_id FROM sync_conflicts WHERE status='pending' UNION SELECT global_id FROM sync_outbox WHERE status='conflict')",[],|r|r.get(0))?,last_success_at:get("last_success_at")?,stock_snapshot_at:get("stock_snapshot_at")?,role:role.into()})}
 
 pub fn negative_stock(db:&Connection)->rusqlite::Result<Vec<NegativeStock>>{let mut s=db.prepare("SELECT p.code,p.name,w.code,w.name,b.quantity FROM stock_balances b JOIN products p ON p.id=b.product_id JOIN warehouses w ON w.id=b.warehouse_id WHERE b.quantity<0 ORDER BY p.code,w.code")?;let rows=s.query_map([],|r|Ok(NegativeStock{product_code:r.get(0)?,product_name:r.get(1)?,warehouse_code:r.get(2)?,warehouse_name:r.get(3)?,quantity_milli:r.get(4)?}))?.collect();rows}
 
-pub fn accept_idempotency(db:&mut Connection,doc:&QueuedDocument,received_at:i64)->rusqlite::Result<bool>{let tx=db.transaction()?;let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sync_processed WHERE global_id=?1)",[&doc.global_id],|r|r.get(0))?;if !exists{tx.execute("INSERT INTO sync_processed(global_id,device_id,received_at,result_json) VALUES(?1,?2,?3,'{}')",params![doc.global_id,doc.device_id,received_at])?;}tx.commit()?;Ok(exists)}
+pub fn accept_idempotency(db:&mut Connection,doc:&QueuedDocument,received_at:i64)->rusqlite::Result<bool>{let tx=db.transaction()?;let exists=check_content(&tx,doc)?;if !exists{tx.execute("INSERT INTO sync_processed(global_id,device_id,received_at,result_json,content_hash) VALUES(?1,?2,?3,'{}',?4)",params![doc.global_id,doc.device_id,received_at,content_hash(doc)])?;}tx.commit()?;Ok(exists)}
 
-#[derive(Serialize,Deserialize,Clone,Debug)] pub struct PushRequest { pub protocol_version:i64,pub device_id:String,pub token:String,pub documents:Vec<QueuedDocument> }
-#[derive(Serialize,Deserialize,Clone,Debug)] pub struct Ack { pub global_id:String,pub accepted:bool,pub already_present:bool,pub reason:Option<String>,pub warehouse_confirmation:Option<String> }
+#[derive(Serialize,Deserialize,Clone,Debug)] pub struct PushRequest { pub protocol_version:i64,pub device_id:String,pub token:String,#[serde(default)] pub user_name:String,#[serde(default)] pub user_role:String,pub documents:Vec<QueuedDocument> }
+#[derive(Serialize,Deserialize,Clone,Debug)] pub struct Ack { pub global_id:String,pub accepted:bool,pub already_present:bool,pub reason:Option<String>,pub warehouse_confirmation:Option<String>,#[serde(default)] pub conflict:bool,#[serde(default)] pub conflict_detail:Option<SyncConflict> }
 #[derive(Serialize,Deserialize,Clone,Debug)] pub struct PushResponse { pub protocol_version:i64,pub acks:Vec<Ack> }
-#[derive(Serialize,Deserialize,Clone,Debug)] pub struct PairRequest { pub code:String,pub device_id:String }
+#[derive(Serialize,Deserialize,Clone,Debug)] pub struct PairRequest { pub code:String,pub device_id:String,pub user_name:String,pub user_role:String }
 #[derive(Serialize,Deserialize,Clone,Debug)] pub struct PairResponse { pub device_id:String,pub token:String }
 #[derive(Serialize,Deserialize,Clone,Debug)] pub struct PullResponse { pub snapshot_at:i64,pub stock:Vec<StockSnapshot>,pub negative_stock:Vec<NegativeStock>,pub confirmations:Vec<(String,String)> }
 #[derive(Serialize,Deserialize,Clone,Debug)] pub struct StockSnapshot { pub product_code:String,pub warehouse_code:String,pub quantity_milli:i64,pub value:i64 }
 fn hash(s:&str)->String { Sha256::digest(s.as_bytes()).iter().map(|b|format!("{b:02x}")).collect() }
 pub fn create_pairing_code(db:&Connection,now:i64)->rusqlite::Result<String>{let code:String=db.query_row("SELECT lower(hex(randomblob(16)))",[],|r|r.get(0))?;db.execute("INSERT INTO sync_pairing(code_hash,expires_at,used) VALUES(?1,?2,0)",params![hash(&code),now+600])?;Ok(code)}
-pub fn pair_device(db:&Connection,code:&str,device_id:&str,now:i64)->rusqlite::Result<String>{let tx=db.unchecked_transaction()?;let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sync_pairing WHERE code_hash=?1 AND used=0 AND expires_at>=?2)",params![hash(code),now],|r|r.get(0))?;if !valid{return Err(rusqlite::Error::InvalidParameterName("Mã ghép nối không hợp lệ, đã hết hạn hoặc đã sử dụng.".into()))}let token:String=tx.query_row("SELECT lower(hex(randomblob(32)))",[],|r|r.get(0))?;tx.execute("UPDATE sync_pairing SET used=1 WHERE code_hash=?1",[hash(code)])?;tx.execute("INSERT INTO sync_devices(device_id,token_hash,revoked,created_at) VALUES(?1,?2,0,?3) ON CONFLICT(device_id) DO UPDATE SET token_hash=excluded.token_hash,revoked=0,created_at=excluded.created_at",params![device_id,hash(&token),now])?;tx.commit()?;Ok(token)}
+pub fn pair_device(db:&Connection,code:&str,device_id:&str,user_name:&str,user_role:&str,now:i64)->rusqlite::Result<String>{migrate(db)?;if user_name.trim().is_empty() || !matches!(user_role,"director"|"accountant"){return Err(vi("Người dùng ghép nối không hợp lệ."))}let tx=db.unchecked_transaction()?;let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sync_pairing WHERE code_hash=?1 AND used=0 AND expires_at>=?2)",params![hash(code),now],|r|r.get(0))?;if !valid{return Err(rusqlite::Error::InvalidParameterName("Mã ghép nối không hợp lệ, đã hết hạn hoặc đã sử dụng.".into()))}let token:String=tx.query_row("SELECT lower(hex(randomblob(32)))",[],|r|r.get(0))?;tx.execute("UPDATE sync_pairing SET used=1 WHERE code_hash=?1",[hash(code)])?;tx.execute("INSERT INTO sync_devices(device_id,token_hash,revoked,created_at,user_name,user_role) VALUES(?1,?2,0,?3,?4,?5) ON CONFLICT(device_id) DO UPDATE SET token_hash=excluded.token_hash,revoked=0,created_at=excluded.created_at,user_name=excluded.user_name,user_role=excluded.user_role",params![device_id,hash(&token),now,user_name,user_role])?;tx.commit()?;Ok(token)}
 pub fn revoke_device(db:&Connection,id:&str)->rusqlite::Result<()>{db.execute("UPDATE sync_devices SET revoked=1 WHERE device_id=?1",[id])?;Ok(())}
 fn authorized(db:&Connection,id:&str,token:&str)->rusqlite::Result<bool>{db.query_row("SELECT EXISTS(SELECT 1 FROM sync_devices WHERE device_id=?1 AND token_hash=?2 AND revoked=0)",params![id,hash(token)],|r|r.get(0))}
-pub fn apply_push(db:&mut Connection,request:&PushRequest,now:i64)->rusqlite::Result<PushResponse>{crate::ledgers::migrate(db)?;validate_version(request.protocol_version).map_err(rusqlite::Error::InvalidParameterName)?;if !authorized(db,&request.device_id,&request.token)?{return Err(rusqlite::Error::InvalidParameterName("Thiết bị chưa ghép nối hoặc mã thiết bị đã bị thu hồi.".into()))}let mut acks=Vec::new();for doc in &request.documents{let ack=match apply_document(db,doc,now){Ok((dupe,conf))=>{let reason=if doc.document_type.ends_with("_cancel"){let status:Option<String>=db.query_row("SELECT json_extract(result_json,'$.status') FROM sync_processed WHERE global_id=?1",[&doc.global_id],|r|r.get(0)).optional()?;status.map(|s|match s.as_str(){"deferred"=>"Đã nhận phiếu hủy; sẽ đảo khi phiếu gốc đến.".into(),"already_cancelled"=>"Phiếu hủy đã được ghi nhận; không thêm bút toán đảo.".into(),_=>"Đã áp dụng bút toán đảo.".into()})}else{None};Ack{global_id:doc.global_id.clone(),accepted:true,already_present:dupe,reason,warehouse_confirmation:conf}},Err(e)=>Ack{global_id:doc.global_id.clone(),accepted:false,already_present:false,reason:Some(error_vi(&e)),warehouse_confirmation:None}};acks.push(ack)}recompute_cost_adjustments(db)?;Ok(PushResponse{protocol_version:PROTOCOL_VERSION,acks})}
+pub fn apply_push(db:&mut Connection,request:&PushRequest,now:i64)->rusqlite::Result<PushResponse>{
+    migrate(db)?;crate::ledgers::migrate(db)?;
+    validate_version(request.protocol_version).map_err(rusqlite::Error::InvalidParameterName)?;
+    if request.documents.len()>PUSH_MAX_DOCUMENTS || serde_json::to_vec(request).map_err(|_|rusqlite::Error::InvalidQuery)?.len()>PUSH_MAX_BYTES {return Err(vi("Lô đồng bộ vượt giới hạn số phiếu hoặc số byte; chưa áp dụng phiếu nào."))}
+    bound_actor(db,&request.device_id,&request.token,&request.user_name,&request.user_role)?;
+    let role:String=db.query_row("SELECT user_role FROM sync_devices WHERE device_id=?1",[&request.device_id],|r|r.get(0))?;
+    let mut acks=Vec::new();
+    for doc in &request.documents {
+        let result=if doc.device_id!=request.device_id {Err(vi("Mã thiết bị trên phiếu không khớp thiết bị đã ghép nối."))}
+            else if !allowed(&role,doc){Err(vi("Vai trò đã ghép nối không có quyền đồng bộ loại phiếu này."))}
+            else{apply_document(db,doc,now)};
+        let ack=match result {
+            Ok((dupe,conf))=>{
+                let conflict_detail=list_sync_conflicts(db)?.into_iter().find(|c|c.global_id==doc.global_id);
+                let conflict=conflict_detail.is_some();
+                let reason=if conflict{Some("Đã nhận và lưu xung đột thanh toán; chờ Giám đốc xử lý, chưa ghi sổ.".into())}else if doc.document_type.ends_with("_cancel") || doc.document_type.ends_with("_replace") {
+                    let status:Option<String>=db.query_row("SELECT json_extract(result_json,'$.status') FROM sync_processed WHERE global_id=?1",[&doc.global_id],|r|r.get(0)).optional()?.flatten();
+                    status.map(|s|match s.as_str(){"deferred"=>"Đã nhận phiếu sửa/hủy; chờ phiếu gốc đến.".into(),"already_cancelled"=>"Phiếu gốc đã hủy; không thêm bút toán đảo.".into(),_=>"Đã áp dụng phiếu sửa/hủy.".into()})
+                }else{None};
+                Ack{global_id:doc.global_id.clone(),accepted:true,already_present:dupe,reason,warehouse_confirmation:conf,conflict,conflict_detail}
+            },
+            Err(e)=>Ack{global_id:doc.global_id.clone(),accepted:false,already_present:false,reason:Some(error_vi(&e)),warehouse_confirmation:None,conflict:false,conflict_detail:None},
+        };acks.push(ack);
+    }
+    recompute_cost_adjustments(db)?;Ok(PushResponse{protocol_version:PROTOCOL_VERSION,acks})
+}
 fn error_vi(e:&rusqlite::Error)->String{match e{rusqlite::Error::InvalidParameterName(s)=>s.clone(),_=>format!("Không thể áp dụng phiếu đồng bộ: {e}")}}
-fn apply_deferred_cancellation(tx:&Transaction<'_>,original_global:&str)->rusqlite::Result<()> {let rows=tx.prepare("SELECT cancel_global_id,document_type,document_time FROM sync_cancellations WHERE original_global_id=?1 AND applied=0")?.query_map([original_global],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;for(cancel_global,kind,_time)in rows{let local_type=match kind.as_str(){"customer_payment_cancel"=>"customer_payment","supplier_payment_cancel"=>"supplier_payment","expense_cancel"=>"expense",_=>continue};let local_id:i64=tx.query_row("SELECT local_id FROM sync_local_documents WHERE local_type=?1 AND global_id=?2",params![local_type,original_global],|r|r.get(0))?;match kind.as_str(){"customer_payment_cancel"=>crate::ledgers::cancel_customer_payment_tx(tx,local_id)?,"supplier_payment_cancel"=>crate::ledgers::cancel_supplier_payment_tx(tx,local_id)?,"expense_cancel"=>crate::ledgers::cancel_expense_tx(tx,local_id)?,_=>{}}tx.execute("UPDATE sync_cancellations SET applied=1 WHERE cancel_global_id=?1",[&cancel_global])?;tx.execute("UPDATE sync_processed SET result_json=?1 WHERE global_id=?2",params![serde_json::json!({"status":"applied"}).to_string(),cancel_global])?;}Ok(())}
-fn apply_document(db:&mut Connection,d:&QueuedDocument,now:i64)->rusqlite::Result<(bool,Option<String>)>{crate::transfers::migrate(db)?;let tx=db.transaction()?;let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sync_processed WHERE global_id=?1)",[&d.global_id],|r|r.get(0))?;if exists{let raw:String=tx.query_row("SELECT result_json FROM sync_processed WHERE global_id=?1",[&d.global_id],|r|r.get(0))?;tx.commit()?;let conf=serde_json::from_str::<serde_json::Value>(&raw).ok().and_then(|v|v["warehouse_confirmation"].as_str().map(str::to_owned));return Ok((true,conf))}let p=&d.payload;let lines=p["lines"].as_array().cloned().unwrap_or_default();let mut confirmation=None;
+fn apply_deferred_cancellation(tx:&Transaction<'_>,original_global:&str)->rusqlite::Result<()> {
+    let rows=tx.prepare("SELECT cancel_global_id,document_type,document_time,payload_json FROM sync_cancellations WHERE original_global_id=?1 AND applied=0 ORDER BY document_time,cancel_global_id")?.query_map([original_global],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)?,r.get::<_,String>(3)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    for(cancel_global,kind,_time,payload)in rows {
+        if matches!(kind.as_str(),"sale_cancel"|"purchase_cancel"|"sale_replace"|"purchase_replace") {
+            let d:QueuedDocument=serde_json::from_str(&payload).map_err(|_|rusqlite::Error::InvalidQuery)?;
+            apply_business(tx,&d)?;
+            if kind.ends_with("_replace"){apply_deferred_cancellation(tx,&cancel_global)?;}
+        }else{
+            let local_type=match kind.as_str(){"customer_payment_cancel"=>"customer_payment","supplier_payment_cancel"=>"supplier_payment","expense_cancel"=>"expense",_=>continue};
+            let local_id:i64=tx.query_row("SELECT local_id FROM sync_local_documents WHERE local_type=?1 AND global_id=?2",params![local_type,original_global],|r|r.get(0))?;
+            match kind.as_str(){"customer_payment_cancel"=>crate::ledgers::cancel_customer_payment_tx(tx,local_id)?,"supplier_payment_cancel"=>crate::ledgers::cancel_supplier_payment_tx(tx,local_id)?,_=>crate::ledgers::cancel_expense_tx(tx,local_id)?}
+        }
+        tx.execute("UPDATE sync_cancellations SET applied=1 WHERE cancel_global_id=?1",[&cancel_global])?;
+        tx.execute("UPDATE sync_processed SET result_json=json_set(result_json,'$.status','applied') WHERE global_id=?1",[&cancel_global])?;
+    }Ok(())
+}
+fn apply_document(db:&mut Connection,d:&QueuedDocument,now:i64)->rusqlite::Result<(bool,Option<String>)>{
+    crate::transfers::migrate(db)?;crate::ledgers::migrate(db)?;crate::governance::migrate(db)?;crate::stocktake::migrate(db)?;
+    let tx=db.transaction()?;
+    if check_content(&tx,d)? {
+        let raw:String=tx.query_row("SELECT result_json FROM sync_processed WHERE global_id=?1",[&d.global_id],|r|r.get(0))?;
+        let conf=serde_json::from_str::<serde_json::Value>(&raw).ok().and_then(|v|v["warehouse_confirmation"].as_str().map(str::to_owned));
+        return Ok((true,conf))
+    }
+    let previous_actor:i64=tx.query_row("SELECT app_user_id FROM current_user WHERE user_id=1",[],|r|r.get(0))?;
+    let bound:Option<(String,String)>=tx.query_row("SELECT user_name,user_role FROM sync_devices WHERE device_id=?1",[&d.device_id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+    if let Some((name,role))=bound {
+        tx.execute("INSERT INTO app_users(name,role,machine_id,created_at) VALUES(?1,?2,?3,unixepoch()) ON CONFLICT(name,machine_id) DO NOTHING",params![name,role,format!("sync:{}:{role}",d.device_id)])?;
+        tx.execute("UPDATE current_user SET app_user_id=(SELECT id FROM app_users WHERE name=?1 AND machine_id=?2) WHERE user_id=1",params![name,format!("sync:{}:{role}",d.device_id)])?;
+    }
+    let (duplicate,confirmation)=apply_business(&tx,d)?;
+    let deferred:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sync_cancellations WHERE cancel_global_id=?1 AND applied=0)",[&d.global_id],|r|r.get(0))?;
+    let result=serde_json::json!({"warehouse_confirmation":confirmation,"status":if duplicate{"already_cancelled"}else if deferred{"deferred"}else{"applied"}}).to_string();
+    tx.execute("INSERT INTO sync_processed(global_id,device_id,received_at,result_json,content_hash) VALUES(?1,?2,?3,?4,?5)",params![d.global_id,d.device_id,now,result,content_hash(d)])?;
+    let conflict:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sync_conflicts WHERE global_id=?1 AND status='pending')",[&d.global_id],|r|r.get(0))?;
+    if !conflict {apply_deferred_cancellation(&tx,&d.global_id)?;}
+    tx.execute("UPDATE current_user SET app_user_id=?1 WHERE user_id=1",[previous_actor])?;
+    tx.commit()?;Ok((duplicate,confirmation))
+}
+fn apply_business(tx:&Transaction<'_>,d:&QueuedDocument)->rusqlite::Result<(bool,Option<String>)>{let p=&d.payload;let lines=p["lines"].as_array().cloned().unwrap_or_default();let mut confirmation=None;
  let mut duplicate_equivalent=false;let code_id=|table:&str,code:&str|->rusqlite::Result<i64>{let sql=match table{"warehouses"=>"SELECT id FROM warehouses WHERE code=?1 AND retired=0","products"=>"SELECT id FROM products WHERE code=?1 AND retired=0","customers"=>"SELECT id FROM customers WHERE code=?1",_=>"SELECT id FROM suppliers WHERE code=?1"};tx.query_row(sql,[code],|r|r.get(0)).optional()?.ok_or_else(||rusqlite::Error::InvalidParameterName(format!("Không tìm thấy mã {code} trên máy chủ.")))};
  match d.document_type.as_str(){"sale"=>{let customer=code_id("customers",p["customer_code"].as_str().unwrap_or(""))?;let mut input=Vec::new();for l in lines{let product=code_id("products",l["product_code"].as_str().unwrap_or(""))?;let warehouse=code_id("warehouses",l["warehouse_code"].as_str().unwrap_or(""))?;let unit:String=tx.query_row("SELECT name FROM product_units WHERE product_id=?1 AND name=?2",params![product,l["unit_name"].as_str().unwrap_or("")],|r|r.get(0)).optional()?.ok_or_else(||rusqlite::Error::InvalidParameterName("Không tìm thấy đơn vị của mặt hàng trên máy chủ.".into()))?;let unit_id:i64=tx.query_row("SELECT id FROM product_units WHERE product_id=?1 AND name=?2",params![product,unit],|r|r.get(0))?;input.push(crate::sales::SaleInputLine{product_id:product,warehouse_id:warehouse,unit_id,quantity_milli:l["quantity_milli"].as_i64().unwrap_or(0),unit_price:l["unit_price"].as_i64().unwrap_or(0)});if d.payload["home_warehouse_code"].as_str().is_some_and(|home|home!=l["warehouse_code"].as_str().unwrap_or("")){confirmation=Some("awaiting".into())}}
  let id=crate::sales::create_sale_tx_with_global_id(&tx,customer,p["tier"].as_str().unwrap_or("retail"),d.document_time,p["discount"].as_i64().unwrap_or(0),p["paid"].as_i64().unwrap_or(0),input,Some(&d.global_id))?;tx.execute("INSERT INTO sync_local_documents(local_type,local_id,global_id) VALUES('sale',?1,?2)",params![id,d.global_id])?;let mut st=tx.prepare("SELECT id FROM sale_lines WHERE sale_id=?1 ORDER BY id")?;let ids=st.query_map([id],|r|r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;drop(st);for(i,line_id)in ids.iter().enumerate(){tx.execute("INSERT INTO sync_cost_adjustments(global_id,line_index,cost_value) SELECT ?1,?2,cost_value FROM sale_lines WHERE id=?3",params![d.global_id,i as i64,line_id])?;}}
@@ -162,27 +231,87 @@ fn apply_document(db:&mut Connection,d:&QueuedDocument,now:i64)->rusqlite::Resul
  "transfer_receipt"=>{let transfer_global=p["transfer_global_id"].as_str().ok_or_else(||rusqlite::Error::InvalidParameterName("Phiếu nhận thiếu mã phiếu chuyển.".into()))?;let id:i64=tx.query_row("SELECT local_id FROM sync_local_documents WHERE local_type='transfer' AND global_id=?1",[transfer_global],|r|r.get(0))?;crate::transfers::confirm_receipt_tx(&tx,id,d.document_time)?;tx.execute("UPDATE sync_processed SET result_json=json_set(result_json,'$.warehouse_confirmation','confirmed') WHERE global_id=?1",[transfer_global])?;confirmation=Some("confirmed".into());}
  "transfer_cancel"=>{let transfer_global=p["transfer_global_id"].as_str().ok_or_else(||rusqlite::Error::InvalidParameterName("Phiếu hủy thiếu mã phiếu chuyển.".into()))?;let id:i64=tx.query_row("SELECT local_id FROM sync_local_documents WHERE local_type='transfer' AND global_id=?1",[transfer_global],|r|r.get(0))?;crate::transfers::cancel_transfer_tx(&tx,id,d.document_time)?;tx.execute("UPDATE sync_processed SET result_json=json_remove(result_json,'$.warehouse_confirmation') WHERE global_id=?1",[transfer_global])?;}
  "return"=>{let customer=if let Some(code)=p["customer_code"].as_str(){Some(code_id("customers",code)?)}else{None};let kind=p["kind"].as_str().unwrap_or("customer");let mut input=Vec::new();for l in lines{let original=if let Some(global)=l["original_sale_global_id"].as_str(){let sale_id:i64=tx.query_row("SELECT local_id FROM sync_local_documents WHERE local_type='sale' AND global_id=?1",[global],|r|r.get(0))?;let idx=l["original_sale_line_index"].as_i64().unwrap_or(-1);let line_id:i64=tx.query_row("SELECT id FROM sale_lines WHERE sale_id=?1 ORDER BY id LIMIT 1 OFFSET ?2",params![sale_id,idx],|r|r.get(0))?;Some(line_id)}else{None};input.push(crate::transfers::ReturnLine{product_id:code_id("products",l["product_code"].as_str().unwrap_or(""))?,warehouse_id:code_id("warehouses",l["warehouse_code"].as_str().unwrap_or(""))?,quantity_milli:l["quantity_milli"].as_i64().unwrap_or(0),original_sale_line_id:original,damaged:l["damaged"].as_bool().unwrap_or(false)});}let id=crate::transfers::create_return_tx(&tx,&d.global_id,d.document_time,customer,kind,input)?;tx.execute("INSERT INTO sync_local_documents(local_type,local_id,global_id) VALUES('return',?1,?2)",params![id,d.global_id])?;}
- "customer_payment"=>{let sale_global=p["sale_global_id"].as_str().ok_or_else(||rusqlite::Error::InvalidParameterName("Phiếu thu thiếu phiếu bán gốc.".into()))?;let sale:i64=tx.query_row("SELECT local_id FROM sync_local_documents WHERE local_type='sale' AND global_id=?1",[sale_global],|r|r.get(0))?;let id=crate::ledgers::create_customer_payment_tx(&tx,&d.global_id,sale,d.document_time,p["amount"].as_i64().unwrap_or(0))?;tx.execute("INSERT INTO sync_local_documents(local_type,local_id,global_id) VALUES('customer_payment',?1,?2)",params![id,d.global_id])?;apply_deferred_cancellation(&tx,&d.global_id)?;}
- "supplier_payment"=>{let purchase_global=p["purchase_global_id"].as_str().ok_or_else(||rusqlite::Error::InvalidParameterName("Phiếu trả thiếu phiếu nhập gốc.".into()))?;let purchase:i64=tx.query_row("SELECT local_id FROM sync_local_documents WHERE local_type='purchase' AND global_id=?1",[purchase_global],|r|r.get(0))?;let id=crate::ledgers::create_supplier_payment_tx(&tx,&d.global_id,purchase,d.document_time,p["amount"].as_i64().unwrap_or(0))?;tx.execute("INSERT INTO sync_local_documents(local_type,local_id,global_id) VALUES('supplier_payment',?1,?2)",params![id,d.global_id])?;apply_deferred_cancellation(&tx,&d.global_id)?;}
- "expense"=>{let e=crate::ledgers::ExpenseInput{expense_type:p["expense_type"].as_str().unwrap_or("").into(),expense_time:p["expense_time"].as_i64().unwrap_or(d.document_time),amount:p["amount"].as_i64().unwrap_or(0),memo:p["memo"].as_str().unwrap_or("").into()};let id=crate::ledgers::create_expense_tx(&tx,&d.global_id,&e)?;tx.execute("INSERT INTO sync_local_documents(local_type,local_id,global_id) VALUES('expense',?1,?2)",params![id,d.global_id])?;apply_deferred_cancellation(&tx,&d.global_id)?;}
+ "customer_payment"=>{let sale_global=p["sale_global_id"].as_str().ok_or_else(||rusqlite::Error::InvalidParameterName("Phiếu thu thiếu phiếu bán gốc.".into()))?;let sale:i64=tx.query_row("SELECT local_id FROM sync_local_documents WHERE local_type='sale' AND global_id=?1",[sale_global],|r|r.get(0))?;if payment_conflict(tx,d,sale,true)? {return Ok((false,None))}let id=crate::ledgers::create_customer_payment_tx(&tx,&d.global_id,sale,d.document_time,p["amount"].as_i64().unwrap_or(0))?;tx.execute("INSERT INTO sync_local_documents(local_type,local_id,global_id) VALUES('customer_payment',?1,?2)",params![id,d.global_id])?;}
+ "supplier_payment"=>{let purchase_global=p["purchase_global_id"].as_str().ok_or_else(||rusqlite::Error::InvalidParameterName("Phiếu trả thiếu phiếu nhập gốc.".into()))?;let purchase:i64=tx.query_row("SELECT local_id FROM sync_local_documents WHERE local_type='purchase' AND global_id=?1",[purchase_global],|r|r.get(0))?;if payment_conflict(tx,d,purchase,false)? {return Ok((false,None))}let id=crate::ledgers::create_supplier_payment_tx(&tx,&d.global_id,purchase,d.document_time,p["amount"].as_i64().unwrap_or(0))?;tx.execute("INSERT INTO sync_local_documents(local_type,local_id,global_id) VALUES('supplier_payment',?1,?2)",params![id,d.global_id])?;}
+ "expense"=>{let e=crate::ledgers::ExpenseInput{expense_type:p["expense_type"].as_str().unwrap_or("").into(),expense_time:p["expense_time"].as_i64().unwrap_or(d.document_time),amount:p["amount"].as_i64().unwrap_or(0),memo:p["memo"].as_str().unwrap_or("").into()};let id=crate::ledgers::create_expense_tx(&tx,&d.global_id,&e)?;tx.execute("INSERT INTO sync_local_documents(local_type,local_id,global_id) VALUES('expense',?1,?2)",params![id,d.global_id])?;}
  "customer_payment_cancel"|"supplier_payment_cancel"|"expense_cancel"=>{let original=p["original_global_id"].as_str().ok_or_else(||rusqlite::Error::InvalidParameterName("Phiếu hủy thiếu mã phiếu gốc.".into()))?;let already:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sync_cancellations WHERE original_global_id=?1 AND document_type=?2)",params![original,d.document_type],|r|r.get(0))?;if already{duplicate_equivalent=true;}else{let local_type=match d.document_type.as_str(){"customer_payment_cancel"=>"customer_payment","supplier_payment_cancel"=>"supplier_payment",_=>"expense"};let local_id:Option<i64>=tx.query_row("SELECT local_id FROM sync_local_documents WHERE local_type=?1 AND global_id=?2",params![local_type,original],|r|r.get(0)).optional()?;let applied=if let Some(id)=local_id{match d.document_type.as_str(){"customer_payment_cancel"=>crate::ledgers::cancel_customer_payment_tx(&tx,id)?,"supplier_payment_cancel"=>crate::ledgers::cancel_supplier_payment_tx(&tx,id)?,_=>crate::ledgers::cancel_expense_tx(&tx,id)?};1}else{0};tx.execute("INSERT INTO sync_cancellations(cancel_global_id,original_global_id,document_type,document_time,applied) VALUES(?1,?2,?3,?4,?5)",params![d.global_id,original,d.document_type,d.document_time,applied])?;}}
- _=>return Err(rusqlite::Error::InvalidParameterName("Loại phiếu đồng bộ chưa được hỗ trợ.".into()))};let result=if duplicate_equivalent{serde_json::json!({"status":"already_cancelled"})}else{serde_json::json!({"warehouse_confirmation":confirmation,"status":"applied_or_deferred"})}.to_string();tx.execute("INSERT INTO sync_processed(global_id,device_id,received_at,result_json) VALUES(?1,?2,?3,?4)",params![d.global_id,d.device_id,now,result])?;tx.commit()?;Ok((duplicate_equivalent,confirmation))}
+
+ "sale_cancel"|"purchase_cancel"|"sale_replace"|"purchase_replace"=>{
+    let original=p["original_global_id"].as_str().ok_or_else(||vi("Phiếu sửa/hủy thiếu mã phiếu gốc."))?;
+    let local_type=if d.document_type.starts_with("sale_"){ "sale" }else{ "purchase" };
+    let local:Option<i64>=tx.query_row("SELECT local_id FROM sync_local_documents WHERE local_type=?1 AND global_id=?2",params![local_type,original],|r|r.get(0)).optional()?;
+    let mut applied=0;
+    if let Some(id)=local {
+        let status:String=tx.query_row(if local_type=="sale"{"SELECT status FROM sales WHERE id=?1"}else{"SELECT status FROM purchases WHERE id=?1"},[id],|r|r.get(0))?;
+        if status=="cancelled" {
+            if d.document_type.ends_with("_replace"){return Err(vi("Phiếu gốc đã hủy; không thể thay thế lần nữa."))}
+            duplicate_equivalent=true;
+        }else{
+            if local_type=="sale" {crate::sales::cancel_sale_tx(tx,id,d.document_time)?}else{crate::purchasing::cancel_purchase_tx(tx,id,d.document_time)?}
+            if d.document_type.ends_with("_replace") {
+                let mut replacement=d.clone();replacement.document_type=local_type.into();replacement.payload=p["new_document"].clone();
+                apply_business(tx,&replacement)?;
+            }
+        }
+        applied=1;
+    }
+    tx.execute("INSERT OR IGNORE INTO sync_cancellations(cancel_global_id,original_global_id,document_type,document_time,applied,payload_json) VALUES(?1,?2,?3,?4,?5,?6)",params![d.global_id,original,d.document_type,d.document_time,applied,serde_json::to_string(d).map_err(|_|rusqlite::Error::InvalidQuery)?])?;
+ }
+ "stocktake"=>{
+    let input=lines.iter().map(|l|Ok(crate::stocktake::StocktakeLine{product_id:code_id("products",l["product_code"].as_str().unwrap_or(""))?,warehouse_id:code_id("warehouses",l["warehouse_code"].as_str().unwrap_or(""))?,quantity_milli:l["quantity_milli"].as_i64().unwrap_or(-1),unit_cost:l["unit_cost"].as_i64().unwrap_or(-1)})).collect::<rusqlite::Result<Vec<_>>>()?;
+    crate::stocktake::create_stocktake_tx(tx,p["document_id"].as_str().unwrap_or(""),p["kind"].as_str().unwrap_or(""),d.document_time,p["reason"].as_str().unwrap_or(""),input)?;
+ }
+ _=>return Err(rusqlite::Error::InvalidParameterName("Loại phiếu đồng bộ chưa được hỗ trợ.".into()))};Ok((duplicate_equivalent,confirmation))}
 pub fn pull_snapshot(db:&Connection,now:i64)->rusqlite::Result<PullResponse>{let mut s=db.prepare("SELECT p.code,w.code,b.quantity,b.value FROM stock_balances b JOIN products p ON p.id=b.product_id JOIN warehouses w ON w.id=b.warehouse_id ORDER BY p.code,w.code")?;let stock=s.query_map([],|r|Ok(StockSnapshot{product_code:r.get(0)?,warehouse_code:r.get(1)?,quantity_milli:r.get(2)?,value:r.get(3)?}))?.collect::<rusqlite::Result<Vec<_>>>()?;Ok(PullResponse{snapshot_at:now,stock,negative_stock:negative_stock(db)?,confirmations:{let mut c=db.prepare("SELECT global_id,result_json FROM sync_processed")?;let rows=c.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;rows.into_iter().filter_map(|(g,raw)|serde_json::from_str::<serde_json::Value>(&raw).ok().and_then(|v|v["warehouse_confirmation"].as_str().map(|s|(g,s.to_owned())))).collect()}})}
 
-pub fn serve_once(listener:&TcpListener,db:&mut Connection)->std::io::Result<()> {let(mut stream,_)=listener.accept()?;stream.set_read_timeout(Some(Duration::from_secs(3)))?;stream.set_write_timeout(Some(Duration::from_secs(3)))?;let mut buf=Vec::new();let mut chunk=[0u8;8192];loop{let n=stream.read(&mut chunk)?;if n==0{break}buf.extend_from_slice(&chunk[..n]);let text=String::from_utf8_lossy(&buf);if let Some((head,body))=text.split_once("\r\n\r\n"){let want=head.lines().find_map(|l|l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v|v.trim().parse::<usize>().ok())).unwrap_or(0);if body.len()>=want{break}}if buf.len()>64*1024{break}}let request=String::from_utf8_lossy(&buf);let Some((head,body))=request.split_once("\r\n\r\n")else{return http_reply(&mut stream,400,"{}")} ;let path=head.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("");let len=head.lines().find_map(|l|l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|n|n.trim().parse::<usize>().ok())).unwrap_or(body.len());if len>48*1024{return http_reply(&mut stream,413,"{\"error\":\"Yêu cầu quá lớn.\"}")}let response=match path{"/api/v1/sync/push"=>serde_json::from_str::<PushRequest>(&body[..body.len().min(len)]).map_err(|_|"JSON không hợp lệ.".to_string()).and_then(|r|apply_push(db,&r,unix_now()).map_err(|e|error_vi(&e))).and_then(|r|serde_json::to_string(&r).map_err(|e|e.to_string())),"/api/v1/sync/pull"=>serde_json::from_str::<(String,String)>(&body[..body.len().min(len)]).map_err(|_|"JSON không hợp lệ.".to_string()).and_then(|(id,token)|if authorized(db,&id,&token).unwrap_or(false){serde_json::to_string(&pull_snapshot(db,unix_now()).map_err(|e|error_vi(&e))?).map_err(|e|e.to_string())}else{Err("Thiết bị chưa ghép nối hoặc mã thiết bị đã bị thu hồi.".into())}),"/api/v1/sync/pair"=>serde_json::from_str::<PairRequest>(&body[..body.len().min(len)]).map_err(|_|"JSON không hợp lệ.".to_string()).and_then(|r|pair_device(db,&r.code,&r.device_id,unix_now()).and_then(|token|serde_json::to_string(&PairResponse{device_id:r.device_id,token}).map_err(|e|rusqlite::Error::InvalidParameterName(e.to_string()))).map_err(|e|error_vi(&e))),_=>return http_reply(&mut stream,404,"{}")} ;match response{Ok(body)=>http_reply(&mut stream,200,&body),Err(e)=>http_reply(&mut stream,400,&serde_json::json!({"error":e}).to_string())}}
+pub fn serve_once(listener:&TcpListener,db:&mut Connection)->std::io::Result<()> {
+    let(mut stream,_)=listener.accept()?;
+    stream.set_read_timeout(Some(Duration::from_secs(3)))?;stream.set_write_timeout(Some(Duration::from_secs(3)))?;
+    let mut buf=Vec::new();let mut chunk=[0u8;8192];
+    let (header_end,length,path)=loop {
+        let n=stream.read(&mut chunk)?;
+        if n==0{return http_reply(&mut stream,400,"{\"error\":\"Yêu cầu không đầy đủ.\"}")}
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(end)=buf.windows(4).position(|b|b==b"\r\n\r\n") {
+            if end>8192{return http_reply(&mut stream,413,"{\"error\":\"Tiêu đề yêu cầu vượt giới hạn.\"}")}
+            let Ok(head)=std::str::from_utf8(&buf[..end])else{return http_reply(&mut stream,400,"{\"error\":\"Tiêu đề không hợp lệ.\"}")};
+            let path=head.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("").to_string();
+            let length=head.lines().find_map(|l|l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v|v.trim().parse::<usize>().ok()));
+            let Some(length)=length else{return http_reply(&mut stream,400,"{\"error\":\"Thiếu độ dài yêu cầu.\"}")};
+            let limit=if path=="/api/v1/sync/push"{PUSH_MAX_BYTES}else{48*1024};
+            if length>limit{return http_reply(&mut stream,413,"{\"error\":\"Yêu cầu vượt giới hạn byte; chưa áp dụng phiếu nào.\"}")}
+            break (end+4,length,path)
+        }
+        if buf.len()>8192{return http_reply(&mut stream,413,"{\"error\":\"Tiêu đề yêu cầu vượt giới hạn.\"}")}
+    };
+    while buf.len()-header_end<length {
+        let remaining=length-(buf.len()-header_end);let capacity=remaining.min(chunk.len());
+        let n=stream.read(&mut chunk[..capacity])?;
+        if n==0{return http_reply(&mut stream,400,"{\"error\":\"Yêu cầu không đầy đủ.\"}")}
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    let body=&buf[header_end..header_end+length];
+    let response=match path.as_str() {
+        "/api/v1/sync/push"=>serde_json::from_slice::<PushRequest>(body).map_err(|_|"JSON không hợp lệ.".to_string()).and_then(|r|apply_push(db,&r,unix_now()).map_err(|e|error_vi(&e))).and_then(|r|serde_json::to_string(&r).map_err(|e|e.to_string())),
+        "/api/v1/sync/pull"=>serde_json::from_slice::<PullRequest>(body).or_else(|_|serde_json::from_slice::<(String,String)>(body).map(|(device_id,token)|PullRequest{device_id,token,user_name:String::new(),user_role:String::new(),offset:0,snapshot_id:None})).map_err(|_|"JSON không hợp lệ.".to_string()).and_then(|r|apply_pull(db,&r,unix_now()).map_err(|e|error_vi(&e))).and_then(|r|serde_json::to_string(&r).map_err(|e|e.to_string())),
+        "/api/v1/sync/pair"=>serde_json::from_slice::<PairRequest>(body).map_err(|_|"JSON không hợp lệ.".to_string()).and_then(|r|pair_device(db,&r.code,&r.device_id,&r.user_name,&r.user_role,unix_now()).and_then(|token|serde_json::to_string(&PairResponse{device_id:r.device_id,token}).map_err(|e|vi(&e.to_string()))).map_err(|e|error_vi(&e))),
+        _=>return http_reply(&mut stream,404,"{}"),
+    };
+    match response {Ok(body)=>http_reply(&mut stream,200,&body),Err(e)=>http_reply(&mut stream,400,&serde_json::json!({"error":e}).to_string())}
+}
 fn http_reply(stream:&mut TcpStream,status:u16,body:&str)->std::io::Result<()>{write!(stream,"HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len())}
 pub fn unix_now()->i64{std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d|d.as_secs() as i64).unwrap_or(0)}
 pub fn post_json(addr:SocketAddr,path:&str,body:&str)->Result<String,String>{let mut s=TcpStream::connect_timeout(&addr,Duration::from_secs(2)).map_err(|_|"Không kết nối được máy chủ; phiếu vẫn nằm trong hàng chờ.".to_string())?;s.set_read_timeout(Some(Duration::from_secs(3))).map_err(|e|e.to_string())?;s.set_write_timeout(Some(Duration::from_secs(3))).map_err(|e|e.to_string())?;write!(s,"POST {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).map_err(|e|e.to_string())?;let mut out=String::new();s.read_to_string(&mut out).map_err(|e|e.to_string())?;out.split_once("\r\n\r\n").map(|(_,b)|b.to_string()).ok_or_else(||"Phản hồi máy chủ không hợp lệ.".into())}
 
 #[cfg(test)] mod task8_sync_tests { use super::*;
 fn db(device:&str)->(Connection,i64,i64,i64){let mut d=Connection::open_in_memory().unwrap();crate::catalog::migrate(&d).unwrap();crate::purchasing::migrate(&d).unwrap();crate::sales::migrate(&d).unwrap();crate::ledgers::migrate(&d).unwrap();migrate(&d).unwrap();d.execute("UPDATE sync_state SET value=?1 WHERE key='device_id'",[device]).unwrap();let w=crate::catalog::save_warehouse(&d,None,"W","Kho giả").unwrap();let p=crate::catalog::save_product(&d,None,"P","Hàng giả","",None,None,Some(w),"cái").unwrap();let u=crate::catalog::units(&d,p).unwrap()[0].id;crate::sales::set_prices(&d,p,100_000,100_000,100_000).unwrap();let s=crate::purchasing::save_supplier(&d,None,"S","NCC giả").unwrap();crate::purchasing::create_purchase(&mut d,s,1,"value",0,0,0,vec![crate::purchasing::PurchaseInputLine{product_id:p,warehouse_id:w,paid_quantity:10_000,free_quantity:0,goods_value:1_000_000,value_weight:1_000_000}]).unwrap();(d,w,p,u)}
-#[test]fn offline_payment_duplicate_push_is_idempotent(){let(mut server,sw,sp,su)=db("SERVER");let(mut client,cw,cp,cu)=db("CLIENT");let code=create_pairing_code(&server,100).unwrap();let token=pair_device(&server,&code,"CLIENT",101).unwrap();let sale=create_sale_and_enqueue(&mut client,1,"retail",2,0,0,vec![crate::sales::SaleInputLine{product_id:cp,warehouse_id:cw,unit_id:cu,quantity_milli:1_000,unit_price:100_000}]).unwrap();let sale_doc=pending(&client).unwrap();let req=PushRequest{protocol_version:1,device_id:"CLIENT".into(),token:token.clone(),documents:sale_doc};assert!(apply_push(&mut server,&req,200).unwrap().acks[0].accepted);create_customer_payment_and_enqueue(&mut client,sale,3,40_000).unwrap();let docs=pending(&client).unwrap();let req=PushRequest{protocol_version:1,device_id:"CLIENT".into(),token,documents:docs.clone()};assert!(apply_push(&mut server,&req,201).unwrap().acks[0].accepted);assert!(apply_push(&mut server,&req,202).unwrap().acks[0].already_present);let server_customer=crate::sales::customers(&server).unwrap().into_iter().find(|c|c.code=="WALK-IN").unwrap();assert_eq!(server_customer.receivable,60_000);assert_eq!(server.query_row("SELECT COUNT(*) FROM customer_payments",[],|r|r.get::<_,i64>(0)).unwrap(),1);let _=(sw,sp,su);}
-#[test]fn offline_receipt_cancel_syncs_twice_and_reverses_once(){let(mut server,_sw,_sp,_su)=db("SERVER");let(mut client,cw,cp,cu)=db("CLIENT");let code=create_pairing_code(&server,100).unwrap();let token=pair_device(&server,&code,"CLIENT",101).unwrap();let sale=create_sale_and_enqueue(&mut client,1,"retail",2,0,0,vec![crate::sales::SaleInputLine{product_id:cp,warehouse_id:cw,unit_id:cu,quantity_milli:1_000,unit_price:100_000}]).unwrap();let sale_req=PushRequest{protocol_version:1,device_id:"CLIENT".into(),token:token.clone(),documents:pending(&client).unwrap()};assert!(apply_push(&mut server,&sale_req,200).unwrap().acks[0].accepted);create_customer_payment_and_enqueue(&mut client,sale,3,40_000).unwrap();let payment_req=PushRequest{protocol_version:1,device_id:"CLIENT".into(),token:token.clone(),documents:pending(&client).unwrap()};assert!(apply_push(&mut server,&payment_req,201).unwrap().acks[0].accepted);let payment_id:i64=client.query_row("SELECT id FROM customer_payments",[],|r|r.get(0)).unwrap();cancel_customer_payment_and_enqueue(&mut client,payment_id,4).unwrap();let cancel_docs:Vec<QueuedDocument>=pending(&client).unwrap().into_iter().filter(|d|d.document_type=="customer_payment_cancel").collect();assert_eq!(cancel_docs.len(),1);let cancel_req=PushRequest{protocol_version:1,device_id:"CLIENT".into(),token,documents:cancel_docs};let first=apply_push(&mut server,&cancel_req,202).unwrap().acks.remove(0);assert!(first.accepted&&!first.already_present);let second=apply_push(&mut server,&cancel_req,203).unwrap().acks.remove(0);assert!(second.accepted&&second.already_present);let customer=crate::sales::customers(&server).unwrap().into_iter().find(|c|c.code=="WALK-IN").unwrap();assert_eq!(customer.receivable,100_000);assert_eq!(server.query_row("SELECT COUNT(*) FROM customer_payment_entries WHERE kind='reversal'",[],|r|r.get::<_,i64>(0)).unwrap(),1);}
-#[test]fn offline_expense_cancel_syncs_twice_and_reverses_once(){let(mut server,_sw,_sp,_su)=db("SERVER");let(mut client,_cw,_cp,_cu)=db("CLIENT");let code=create_pairing_code(&server,100).unwrap();let token=pair_device(&server,&code,"CLIENT",101).unwrap();create_expense_and_enqueue(&mut client,crate::ledgers::ExpenseInput{expense_type:"rent".into(),expense_time:2,amount:30_000,memo:"Kho giả".into()}).unwrap();let expense_req=PushRequest{protocol_version:1,device_id:"CLIENT".into(),token:token.clone(),documents:pending(&client).unwrap()};assert!(apply_push(&mut server,&expense_req,200).unwrap().acks[0].accepted);let expense_id:i64=client.query_row("SELECT id FROM expenses",[],|r|r.get(0)).unwrap();cancel_expense_and_enqueue(&mut client,expense_id,3).unwrap();let cancel_docs:Vec<QueuedDocument>=pending(&client).unwrap().into_iter().filter(|d|d.document_type=="expense_cancel").collect();let cancel_req=PushRequest{protocol_version:1,device_id:"CLIENT".into(),token,documents:cancel_docs};assert!(apply_push(&mut server,&cancel_req,201).unwrap().acks[0].accepted);assert!(apply_push(&mut server,&cancel_req,202).unwrap().acks[0].already_present);assert_eq!(server.query_row("SELECT COUNT(*) FROM expense_entries WHERE kind='reversal'",[],|r|r.get::<_,i64>(0)).unwrap(),1);assert_eq!(server.query_row("SELECT COALESCE(SUM(amount),0) FROM expense_entries",[],|r|r.get::<_,i64>(0)).unwrap(),0);}
+#[test]fn offline_payment_duplicate_push_is_idempotent(){let(mut server,sw,sp,su)=db("SERVER");let(mut client,cw,cp,cu)=db("CLIENT");let code=create_pairing_code(&server,100).unwrap();let token=pair_device(&server,&code,"CLIENT","Local director","director",101).unwrap();let sale=create_sale_and_enqueue(&mut client,1,"retail",2,0,0,vec![crate::sales::SaleInputLine{product_id:cp,warehouse_id:cw,unit_id:cu,quantity_milli:1_000,unit_price:100_000}]).unwrap();let sale_doc=pending(&client).unwrap();let req=PushRequest{user_name:"Local director".into(),user_role:"director".into(),protocol_version:1,device_id:"CLIENT".into(),token:token.clone(),documents:sale_doc};assert!(apply_push(&mut server,&req,200).unwrap().acks[0].accepted);create_customer_payment_and_enqueue(&mut client,sale,3,40_000).unwrap();let docs=pending(&client).unwrap();let req=PushRequest{user_name:"Local director".into(),user_role:"director".into(),protocol_version:1,device_id:"CLIENT".into(),token,documents:docs.clone()};assert!(apply_push(&mut server,&req,201).unwrap().acks[0].accepted);assert!(apply_push(&mut server,&req,202).unwrap().acks[0].already_present);let server_customer=crate::sales::customers(&server).unwrap().into_iter().find(|c|c.code=="WALK-IN").unwrap();assert_eq!(server_customer.receivable,60_000);assert_eq!(server.query_row("SELECT COUNT(*) FROM customer_payments",[],|r|r.get::<_,i64>(0)).unwrap(),1);let _=(sw,sp,su);}
+#[test]fn offline_receipt_cancel_syncs_twice_and_reverses_once(){let(mut server,_sw,_sp,_su)=db("SERVER");let(mut client,cw,cp,cu)=db("CLIENT");let code=create_pairing_code(&server,100).unwrap();let token=pair_device(&server,&code,"CLIENT","Local director","director",101).unwrap();let sale=create_sale_and_enqueue(&mut client,1,"retail",2,0,0,vec![crate::sales::SaleInputLine{product_id:cp,warehouse_id:cw,unit_id:cu,quantity_milli:1_000,unit_price:100_000}]).unwrap();let sale_req=PushRequest{user_name:"Local director".into(),user_role:"director".into(),protocol_version:1,device_id:"CLIENT".into(),token:token.clone(),documents:pending(&client).unwrap()};assert!(apply_push(&mut server,&sale_req,200).unwrap().acks[0].accepted);create_customer_payment_and_enqueue(&mut client,sale,3,40_000).unwrap();let payment_req=PushRequest{user_name:"Local director".into(),user_role:"director".into(),protocol_version:1,device_id:"CLIENT".into(),token:token.clone(),documents:pending(&client).unwrap()};assert!(apply_push(&mut server,&payment_req,201).unwrap().acks[0].accepted);let payment_id:i64=client.query_row("SELECT id FROM customer_payments",[],|r|r.get(0)).unwrap();cancel_customer_payment_and_enqueue(&mut client,payment_id,4).unwrap();let cancel_docs:Vec<QueuedDocument>=pending(&client).unwrap().into_iter().filter(|d|d.document_type=="customer_payment_cancel").collect();assert_eq!(cancel_docs.len(),1);let cancel_req=PushRequest{user_name:"Local director".into(),user_role:"director".into(),protocol_version:1,device_id:"CLIENT".into(),token,documents:cancel_docs};let first=apply_push(&mut server,&cancel_req,202).unwrap().acks.remove(0);assert!(first.accepted&&!first.already_present);let second=apply_push(&mut server,&cancel_req,203).unwrap().acks.remove(0);assert!(second.accepted&&second.already_present);let customer=crate::sales::customers(&server).unwrap().into_iter().find(|c|c.code=="WALK-IN").unwrap();assert_eq!(customer.receivable,100_000);assert_eq!(server.query_row("SELECT COUNT(*) FROM customer_payment_entries WHERE kind='reversal'",[],|r|r.get::<_,i64>(0)).unwrap(),1);}
+#[test]fn offline_expense_cancel_syncs_twice_and_reverses_once(){let(mut server,_sw,_sp,_su)=db("SERVER");let(mut client,_cw,_cp,_cu)=db("CLIENT");let code=create_pairing_code(&server,100).unwrap();let token=pair_device(&server,&code,"CLIENT","Local director","director",101).unwrap();create_expense_and_enqueue(&mut client,crate::ledgers::ExpenseInput{expense_type:"rent".into(),expense_time:2,amount:30_000,memo:"Kho giả".into()}).unwrap();let expense_req=PushRequest{user_name:"Local director".into(),user_role:"director".into(),protocol_version:1,device_id:"CLIENT".into(),token:token.clone(),documents:pending(&client).unwrap()};assert!(apply_push(&mut server,&expense_req,200).unwrap().acks[0].accepted);let expense_id:i64=client.query_row("SELECT id FROM expenses",[],|r|r.get(0)).unwrap();cancel_expense_and_enqueue(&mut client,expense_id,3).unwrap();let cancel_docs:Vec<QueuedDocument>=pending(&client).unwrap().into_iter().filter(|d|d.document_type=="expense_cancel").collect();let cancel_req=PushRequest{user_name:"Local director".into(),user_role:"director".into(),protocol_version:1,device_id:"CLIENT".into(),token,documents:cancel_docs};assert!(apply_push(&mut server,&cancel_req,201).unwrap().acks[0].accepted);assert!(apply_push(&mut server,&cancel_req,202).unwrap().acks[0].already_present);assert_eq!(server.query_row("SELECT COUNT(*) FROM expense_entries WHERE kind='reversal'",[],|r|r.get::<_,i64>(0)).unwrap(),1);assert_eq!(server.query_row("SELECT COALESCE(SUM(amount),0) FROM expense_entries",[],|r|r.get::<_,i64>(0)).unwrap(),0);}
 }
 
 #[cfg(test)] mod sync_security_tests { use super::*;
- #[test] fn pairing_code_is_single_use_expires_and_revoke_blocks_auth(){let db=Connection::open_in_memory().unwrap();migrate(&db).unwrap();let code=create_pairing_code(&db,100).unwrap();let token=pair_device(&db,&code,"DEVICE",101).unwrap();assert!(authorized(&db,"DEVICE",&token).unwrap());assert!(pair_device(&db,&code,"OTHER",102).is_err());let expired=create_pairing_code(&db,200).unwrap();assert!(pair_device(&db,&expired,"OTHER",801).is_err());revoke_device(&db,"DEVICE").unwrap();assert!(!authorized(&db,"DEVICE",&token).unwrap());assert_eq!(db.query_row("SELECT length(token_hash) FROM sync_devices WHERE device_id='DEVICE'",[],|r|r.get::<_,i64>(0)).unwrap(),64);}
+ #[test] fn pairing_code_is_single_use_expires_and_revoke_blocks_auth(){let db=Connection::open_in_memory().unwrap();migrate(&db).unwrap();let code=create_pairing_code(&db,100).unwrap();let token=pair_device(&db,&code,"DEVICE","Local director","director",101).unwrap();assert!(authorized(&db,"DEVICE",&token).unwrap());assert!(pair_device(&db,&code,"OTHER","Local director","director",102).is_err());let expired=create_pairing_code(&db,200).unwrap();assert!(pair_device(&db,&expired,"OTHER","Local director","director",801).is_err());revoke_device(&db,"DEVICE").unwrap();assert!(!authorized(&db,"DEVICE",&token).unwrap());assert_eq!(db.query_row("SELECT length(token_hash) FROM sync_devices WHERE device_id='DEVICE'",[],|r|r.get::<_,i64>(0)).unwrap(),64);}
  #[test] fn server_unreachable_leaves_outbox_pending(){let d=QueuedDocument{global_id:"g".into(),printed_number:"BH-A-1".into(),device_id:"A".into(),document_type:"sale".into(),payload:serde_json::json!({}),document_time:1};let db=Connection::open_in_memory().unwrap();migrate(&db).unwrap();enqueue(&db,&d,false).unwrap();let result=post_json("127.0.0.1:1".parse().unwrap(),"/api/v1/sync/push","{}");assert!(result.is_err());assert_eq!(pending(&db).unwrap().len(),1);}
 }
 
@@ -235,6 +364,7 @@ pub fn recompute_cost_adjustments(db: &Connection) -> rusqlite::Result<()> {
         };
         tx.execute("INSERT INTO sync_cost_adjustments(global_id,line_index,cost_value) VALUES(?1,?2,?3) ON CONFLICT(global_id,line_index) DO UPDATE SET cost_value=excluded.cost_value", params![entry.document_id, idx, cost])?;
     }
+    apply_stock_adjustments(&tx)?;
     tx.commit()
 }
 
@@ -243,6 +373,7 @@ pub fn cost_adjustment(db: &Connection, global_id: &str, line_index: i64) -> rus
 }
 
 pub fn store_device_token(db: &Connection, token: &str) -> rusqlite::Result<()> {
+    if let Ok(actor)=crate::governance::current_actor(db){store_pairing_actor(db,&actor.name,&actor.role)?;}
     db.execute("INSERT INTO sync_state(key,value) VALUES('device_token',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [token])?;
     Ok(())
 }
@@ -263,46 +394,53 @@ pub fn confirm_on_server(db: &Connection, global_id: &str) -> rusqlite::Result<(
 /// Client: push pending documents (ack only on server ack), then pull the
 /// stock snapshot, freshness stamp, negative-stock list and confirmations.
 /// Unacked local documents are never overwritten.
-pub fn sync_now(db: &mut Connection, addr: SocketAddr) -> Result<SyncStatus, String> {
-    let device_id = state_value(db, "device_id").map_err(|e| e.to_string())?.ok_or("Máy chưa có mã thiết bị đồng bộ.")?;
-    let token = state_value(db, "device_token").map_err(|e| e.to_string())?.ok_or("Máy chưa ghép nối với máy chủ; hãy ghép nối trước khi đồng bộ.")?;
-    let docs = pending(db).map_err(|e| e.to_string())?;
-    if !docs.is_empty() {
-        let req = PushRequest { protocol_version: PROTOCOL_VERSION, device_id: device_id.clone(), token: token.clone(), documents: docs };
-        let body = serde_json::to_string(&req).map_err(|e| e.to_string())?;
-        let reply = post_json(addr, "/api/v1/sync/push", &body)?;
-        if let Ok(err) = serde_json::from_str::<serde_json::Value>(&reply) {
-            if let Some(message) = err["error"].as_str() { return Err(message.to_string()); }
-        }
-        let resp: PushResponse = serde_json::from_str(&reply).map_err(|_| "Phản hồi đồng bộ của máy chủ không hợp lệ.".to_string())?;
-        validate_version(resp.protocol_version)?;
-        for ack in &resp.acks {
-            if ack.accepted {
-                acknowledge(db, &ack.global_id).map_err(|e| e.to_string())?;
-                if let Some(conf) = &ack.warehouse_confirmation {
-                    db.execute("UPDATE sync_outbox SET warehouse_confirmation=?1 WHERE global_id=?2", params![conf, ack.global_id]).map_err(|e| e.to_string())?;
-                }
-            } else {
-                mark_attempt_failed(db, &ack.global_id, ack.reason.as_deref().unwrap_or("Máy chủ từ chối phiếu.")).map_err(|e| e.to_string())?;
-            }
-        }
+pub fn sync_now(db:&mut Connection,addr:SocketAddr)->Result<SyncStatus,String> {
+    let device_id=state_value(db,"device_id").map_err(|e|error_vi(&e))?.ok_or("Máy chưa có mã thiết bị đồng bộ.")?;
+    let token=state_value(db,"device_token").map_err(|e|error_vi(&e))?.ok_or("Máy chưa ghép nối; hãy ghép nối trước khi đồng bộ.")?;
+    let has_actor:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='current_user')",[],|r|r.get(0)).map_err(|e|error_vi(&e))?;
+    let actor=if has_actor{Some(crate::governance::current_actor(db).map_err(|e|error_vi(&e))?)}else{None};
+    let user_name=state_value(db,"bound_user_name").map_err(|e|error_vi(&e))?.or_else(||actor.as_ref().map(|a|a.name.clone())).ok_or("Thiếu người dùng ghép nối; hãy ghép nối lại.")?;
+    let user_role=state_value(db,"bound_user_role").map_err(|e|error_vi(&e))?.or_else(||actor.as_ref().map(|a|a.role.clone())).ok_or("Thiếu quyền ghép nối; hãy ghép nối lại.")?;
+    if actor.is_some_and(|a|a.name!=user_name || a.role!=user_role){return Err("Người dùng hiện tại khác người dùng đã ghép nối; hãy ghép nối lại.".into())}
+    let req=PushRequest{protocol_version:PROTOCOL_VERSION,device_id:device_id.clone(),token:token.clone(),user_name:user_name.clone(),user_role:user_role.clone(),documents:Vec::new()};
+    for batch in pending_batches(db,req).map_err(|e|error_vi(&e))? {send_batch(db,addr,&batch)?;}
+    let mut request=PullRequest{device_id,token,user_name,user_role,offset:0,snapshot_id:None};
+    let mut rows=Vec::new();
+    let snapshot_at=loop {
+        let body=serde_json::to_string(&request).map_err(|e|e.to_string())?;
+        let reply=post_json(addr,"/api/v1/sync/pull",&body)?;
+        let page:PullPage=decode_reply(&reply)?;
+        if page.rows.len()>PULL_MAX_ROWS || reply.len()>PULL_MAX_BYTES {return Err("Ảnh chụp vượt giới hạn giao thức.".into())}
+        rows.extend(page.rows);
+        if let Some(offset)=page.next_offset {
+            if offset<=request.offset {return Err("Con trỏ đồng bộ không tiến lên.".into())}
+            request.offset=offset;request.snapshot_id=Some(page.snapshot_id);
+        }else{break page.snapshot_at}
+    };
+    receive_snapshot(db,&rows,snapshot_at).map_err(|e|error_vi(&e))?;
+    status(db,"client").map_err(|e|error_vi(&e))
+}
+
+fn decode_reply<T:serde::de::DeserializeOwned>(reply:&str)->Result<T,String> {
+    let v:serde_json::Value=serde_json::from_str(reply).map_err(|_|"Phản hồi máy chủ không hợp lệ.".to_string())?;
+    if let Some(e)=v["error"].as_str(){return Err(e.into())}
+    serde_json::from_value(v).map_err(|_|"Phản hồi máy chủ không hợp lệ.".into())
+}
+fn send_batch(db:&Connection,addr:SocketAddr,req:&PushRequest)->Result<(),String> {
+    let reply=post_json(addr,"/api/v1/sync/push",&serde_json::to_string(req).map_err(|e|e.to_string())?)?;
+    let resp:PushResponse=decode_reply(&reply)?;validate_version(resp.protocol_version)?;
+    let tx=db.unchecked_transaction().map_err(|e|error_vi(&e))?;
+    for ack in resp.acks {
+        if !req.documents.iter().any(|d|d.global_id==ack.global_id){return Err("Máy chủ trả xác nhận sai phiếu.".into())}
+        if ack.accepted {
+            if ack.conflict {
+                if let Some(detail)=&ack.conflict_detail {save_conflict(&tx,detail).map_err(|e|error_vi(&e))?;}
+                tx.execute("UPDATE sync_outbox SET status='conflict',last_error=?1 WHERE global_id=?2",params![ack.reason,ack.global_id]).map_err(|e|error_vi(&e))?;
+            }else{acknowledge(&tx,&ack.global_id).map_err(|e|error_vi(&e))?;}
+            if let Some(conf)=ack.warehouse_confirmation {tx.execute("UPDATE sync_outbox SET warehouse_confirmation=?1 WHERE global_id=?2",params![conf,ack.global_id]).map_err(|e|error_vi(&e))?;}
+        }else{mark_attempt_failed(&tx,&ack.global_id,ack.reason.as_deref().unwrap_or("Máy chủ từ chối phiếu.")).map_err(|e|error_vi(&e))?;}
     }
-    let pull_body = serde_json::to_string(&(device_id, token)).map_err(|e| e.to_string())?;
-    let reply = post_json(addr, "/api/v1/sync/pull", &pull_body)?;
-    if let Ok(err) = serde_json::from_str::<serde_json::Value>(&reply) {
-        if let Some(message) = err["error"].as_str() { return Err(message.to_string()); }
-    }
-    let pull: PullResponse = serde_json::from_str(&reply).map_err(|_| "Dữ liệu tồn từ máy chủ không hợp lệ.".to_string())?;
-    db.execute("INSERT INTO sync_state(key,value) VALUES('stock_snapshot_at',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [pull.snapshot_at.to_string()]).map_err(|e| e.to_string())?;
-    db.execute("INSERT INTO sync_state(key,value) VALUES('last_success_at',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [unix_now().to_string()]).map_err(|e| e.to_string())?;
-    db.execute("DELETE FROM sync_negative_stock", []).map_err(|e| e.to_string())?;
-    for n in &pull.negative_stock {
-        db.execute("INSERT INTO sync_negative_stock(product_code,warehouse_code,quantity_milli,product_name,warehouse_name) VALUES(?1,?2,?3,?4,?5)", params![n.product_code, n.warehouse_code, n.quantity_milli, n.product_name, n.warehouse_name]).map_err(|e| e.to_string())?;
-    }
-    for (global_id, conf) in &pull.confirmations {
-        db.execute("UPDATE sync_outbox SET warehouse_confirmation=?1 WHERE global_id=?2", params![conf, global_id]).map_err(|e| e.to_string())?;
-    }
-    status(db, "client").map_err(|e| e.to_string())
+    tx.commit().map_err(|e|error_vi(&e))
 }
 
 /// Negative-stock list as last pulled from the server (client view).
@@ -315,16 +453,13 @@ pub fn pulled_negative_stock(db: &Connection) -> rusqlite::Result<Vec<NegativeSt
 /// Start the sync server loop on a background thread with its own connection.
 /// Binds only the address the user configured (Tailscale/LAN), never a router port.
 pub fn start_server(addr: SocketAddr, db_path: std::path::PathBuf) -> std::io::Result<SocketAddr> {
+    let mut db=Connection::open(&db_path).map_err(std::io::Error::other)?;
+    for migrate_fn in [crate::governance::migrate,crate::catalog::migrate,crate::purchasing::migrate,crate::sales::migrate,migrate,crate::transfers::migrate,crate::ledgers::migrate,crate::stocktake::migrate] {
+        migrate_fn(&db).map_err(std::io::Error::other)?;
+    }
     let listener = TcpListener::bind(addr)?;
     let bound = listener.local_addr()?;
     std::thread::spawn(move || {
-        let Ok(mut db) = Connection::open(&db_path) else { return };
-        let _ = crate::catalog::migrate(&db);
-        let _ = crate::purchasing::migrate(&db);
-        let _ = crate::sales::migrate(&db);
-        let _ = migrate(&db);
-        let _ = crate::transfers::migrate(&db);
-        let _ = crate::ledgers::migrate(&db);
         loop {
             if serve_once(&listener, &mut db).is_err() { std::thread::sleep(Duration::from_millis(50)); }
         }
@@ -353,7 +488,7 @@ mod e2e_tests {
     fn sell_line(p: i64, w: i64, u: i64, qty: i64) -> crate::sales::SaleInputLine { crate::sales::SaleInputLine { product_id: p, warehouse_id: w, unit_id: u, quantity_milli: qty, unit_price: 0 } }
     fn paired(server: &Connection, client: &Connection, device: &str) -> String {
         let code = create_pairing_code(server, 100).unwrap();
-        let token = pair_device(server, &code, device, 101).unwrap();
+        let token = pair_device(server, &code, device,"Local director","director",101).unwrap();
         store_device_token(client, &token).unwrap();
         token
     }
@@ -499,7 +634,7 @@ mod e2e_tests {
             let mut s = client.prepare("SELECT global_id,printed_number,device_id,document_type,payload_json,document_time FROM sync_outbox").unwrap();
             s.query_map([], |r| Ok(QueuedDocument { global_id: r.get(0)?, printed_number: r.get(1)?, device_id: r.get(2)?, document_type: r.get(3)?, payload: serde_json::from_str(&r.get::<_, String>(4)?).unwrap(), document_time: r.get(5)? })).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
         };
-        let resp = apply_push(&mut server, &PushRequest { protocol_version: 1, device_id: "CLIENTA".into(), token, documents: again }, 50).unwrap();
+        let resp = apply_push(&mut server, &PushRequest{user_name:"Local director".into(),user_role:"director".into(),protocol_version: 1, device_id: "CLIENTA".into(), token, documents: again }, 50).unwrap();
         assert!(resp.acks[0].accepted && resp.acks[0].already_present);
         assert_eq!(crate::purchasing::balance(&server, sp, sw).unwrap(), (7_000, 700_000));
         assert_eq!(crate::sales::customers(&server).unwrap()[0].receivable, 450_000);
@@ -517,7 +652,7 @@ mod e2e_tests {
             docs.push((device.to_string(), state_value(&client, "device_token").unwrap().unwrap(), pending(&client).unwrap()));
         }
         for (device, token, documents) in docs {
-            let resp = apply_push(&mut server, &PushRequest { protocol_version: 1, device_id: device, token, documents }, 60).unwrap();
+            let resp = apply_push(&mut server, &PushRequest{user_name:"Local director".into(),user_role:"director".into(),protocol_version: 1, device_id: device, token, documents }, 60).unwrap();
             assert!(resp.acks[0].accepted, "{:?}", resp.acks[0].reason);
         }
         assert_eq!(crate::purchasing::balance(&server, sp, sw).unwrap().0, -6_000);
@@ -540,8 +675,8 @@ mod e2e_tests {
         let run = |order: Vec<QueuedDocument>| {
             let (mut server, sw, sp, _su, _ss) = full_db("SERVER");
                         let code = create_pairing_code(&server, 100).unwrap();
-            let token = pair_device(&server, &code, "CLIENTA", 101).unwrap();
-            let resp = apply_push(&mut server, &PushRequest { protocol_version: 1, device_id: "CLIENTA".into(), token, documents: order }, 70).unwrap();
+            let token = pair_device(&server, &code, "CLIENTA","Local director","director",101).unwrap();
+            let resp = apply_push(&mut server, &PushRequest{user_name:"Local director".into(),user_role:"director".into(),protocol_version: 1, device_id: "CLIENTA".into(), token, documents: order }, 70).unwrap();
             assert!(resp.acks.iter().all(|a| a.accepted), "{resp:?}");
             let sale_id = docs.iter().find(|d| d.document_type == "sale").unwrap().global_id.clone();
             (crate::purchasing::balance(&server, sp, sw).unwrap(), cost_adjustment(&server, &sale_id, 0).unwrap())
@@ -587,8 +722,7 @@ mod e2e_tests {
             let mut batches = vec![("CLOCKA",token_a,docs_a.clone()),("CLOCKB",token_b,docs_b.clone())];
             if reverse { batches.reverse(); }
             for (device, token, documents) in batches {
-                let resp = apply_push(&mut server, &PushRequest {
-                    protocol_version:PROTOCOL_VERSION, device_id:device.into(), token, documents,
+                let resp = apply_push(&mut server, &PushRequest{user_name:"Local director".into(),user_role:"director".into(),protocol_version:PROTOCOL_VERSION, device_id:device.into(), token, documents,
                 }, 10*DAY).unwrap();
                 assert_eq!(resp.acks.len(), 2);
                 assert!(resp.acks.iter().all(|ack|ack.accepted && !ack.already_present), "{resp:?}");
@@ -752,4 +886,347 @@ mod e2e_tests {
         let conf: String = client.query_row("SELECT warehouse_confirmation FROM sync_outbox", [], |r| r.get(0)).unwrap();
         assert_eq!(conf, "confirmed");
     }
+}
+
+fn vi(message: &str) -> rusqlite::Error { rusqlite::Error::InvalidParameterName(message.into()) }
+
+fn migrate_item5(db: &Connection) -> rusqlite::Result<()> {
+    let tx=db.unchecked_transaction()?;
+    for (table,column,definition) in [
+        ("sync_processed","content_hash","TEXT"),
+        ("sync_devices","user_name","TEXT NOT NULL DEFAULT ''"),
+        ("sync_devices","user_role","TEXT NOT NULL DEFAULT ''"),
+        ("sync_cancellations","payload_json","TEXT NOT NULL DEFAULT '{}'"),
+    ] {
+        let found=tx.prepare(&format!("PRAGMA table_info({table})"))?.query_map([],|r|r.get::<_,String>(1))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        if !found.iter().any(|c|c==column) { tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"))?; }
+    }
+    let sql:String=tx.query_row("SELECT sql FROM sqlite_master WHERE name='sync_outbox'",[],|r|r.get(0))?;
+    if !sql.contains("'conflict'") {
+        tx.execute_batch("ALTER TABLE sync_outbox RENAME TO sync_outbox_legacy;
+            CREATE TABLE sync_outbox(global_id TEXT PRIMARY KEY,device_id TEXT NOT NULL,printed_number TEXT NOT NULL UNIQUE,document_type TEXT NOT NULL,payload_json TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN('pending','sent','acked','failed','conflict')),attempts INTEGER NOT NULL DEFAULT 0,last_error TEXT,created_at INTEGER NOT NULL,document_time INTEGER NOT NULL,warehouse_confirmation TEXT NOT NULL DEFAULT 'not_required' CHECK(warehouse_confirmation IN('not_required','awaiting','confirmed')));
+            INSERT INTO sync_outbox SELECT * FROM sync_outbox_legacy;
+            DROP TABLE sync_outbox_legacy;
+            CREATE INDEX sync_outbox_pending_idx ON sync_outbox(status,created_at);")?;
+    }
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS sync_stock_adjustments(product_id INTEGER NOT NULL,warehouse_id INTEGER NOT NULL,quantity INTEGER NOT NULL,value INTEGER NOT NULL,PRIMARY KEY(product_id,warehouse_id));
+        CREATE TABLE IF NOT EXISTS sync_server_stock(product_code TEXT NOT NULL,warehouse_code TEXT NOT NULL,quantity INTEGER NOT NULL,value INTEGER NOT NULL,PRIMARY KEY(product_code,warehouse_code));
+        CREATE TABLE IF NOT EXISTS sync_outbox_stock_delta(global_id TEXT NOT NULL,product_id INTEGER NOT NULL,warehouse_id INTEGER NOT NULL,quantity INTEGER NOT NULL,value INTEGER NOT NULL,PRIMARY KEY(global_id,product_id,warehouse_id));
+        CREATE TABLE IF NOT EXISTS sync_outbox_customer_delta(global_id TEXT NOT NULL,customer_id INTEGER NOT NULL,amount INTEGER NOT NULL,PRIMARY KEY(global_id,customer_id));
+        CREATE TABLE IF NOT EXISTS sync_conflicts(global_id TEXT PRIMARY KEY,kind TEXT NOT NULL,device_id TEXT NOT NULL,user_name TEXT NOT NULL,original_global_id TEXT NOT NULL,party_code TEXT NOT NULL,amount INTEGER NOT NULL,owed_at_conflict INTEGER NOT NULL,excess INTEGER NOT NULL,payload_json TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',resolution TEXT,applied_amount INTEGER NOT NULL DEFAULT 0,excess_amount INTEGER NOT NULL DEFAULT 0,resolved_at INTEGER);
+        CREATE TRIGGER IF NOT EXISTS sync_conflicts_no_delete BEFORE DELETE ON sync_conflicts BEGIN SELECT RAISE(ABORT,'conflict evidence is immutable'); END;
+        CREATE TRIGGER IF NOT EXISTS sync_conflicts_content_immutable BEFORE UPDATE OF global_id,kind,device_id,user_name,original_global_id,party_code,amount,owed_at_conflict,excess,payload_json ON sync_conflicts BEGIN SELECT RAISE(ABORT,'conflict evidence is immutable'); END;
+        CREATE TABLE IF NOT EXISTS sync_pull_rows(device_id TEXT NOT NULL,row_index INTEGER NOT NULL,snapshot_at INTEGER NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(device_id,row_index));
+    ")?;
+    tx.commit()
+}
+
+// Snapshot differences are captured around a business operation, never inferred from payload claims.
+fn begin_delta(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch("CREATE TEMP TABLE IF NOT EXISTS sync_before_stock(product_id INTEGER,warehouse_id INTEGER,quantity INTEGER,value INTEGER);
+        CREATE TEMP TABLE IF NOT EXISTS sync_before_customer(customer_id INTEGER,amount INTEGER);
+        DELETE FROM sync_before_stock; DELETE FROM sync_before_customer;
+        INSERT INTO sync_before_stock SELECT product_id,warehouse_id,quantity,value FROM stock_balances;")?;
+    for c in crate::sales::customers(tx)? {
+        tx.execute("INSERT INTO sync_before_customer VALUES(?1,?2)",params![c.id,c.receivable])?;
+    }
+    Ok(())
+}
+fn record_delta(tx:&Transaction<'_>,global:&str)->rusqlite::Result<()> {
+    tx.execute("INSERT INTO sync_outbox_stock_delta SELECT ?1,k.product_id,k.warehouse_id,COALESCE(b.quantity,0)-COALESCE(a.quantity,0),COALESCE(b.value,0)-COALESCE(a.value,0) FROM (SELECT product_id,warehouse_id FROM sync_before_stock UNION SELECT product_id,warehouse_id FROM stock_balances) k LEFT JOIN sync_before_stock a USING(product_id,warehouse_id) LEFT JOIN stock_balances b USING(product_id,warehouse_id)",[global])?;
+    for c in crate::sales::customers(tx)? {
+        let before:i64=tx.query_row("SELECT COALESCE((SELECT amount FROM sync_before_customer WHERE customer_id=?1),0)",[c.id],|r|r.get(0))?;
+        tx.execute("INSERT INTO sync_outbox_customer_delta VALUES(?1,?2,?3)",params![global,c.id,c.receivable-before])?;
+    }
+    Ok(())
+}
+
+pub(crate) fn apply_stock_adjustments(db:&Connection)->rusqlite::Result<()> {
+    let exists:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='sync_stock_adjustments')",[],|r|r.get(0))?;
+    if exists {
+        db.execute_batch("INSERT INTO stock_balances(product_id,warehouse_id,quantity,value) SELECT product_id,warehouse_id,quantity,value FROM sync_stock_adjustments WHERE 1 ON CONFLICT(product_id,warehouse_id) DO UPDATE SET quantity=stock_balances.quantity+excluded.quantity,value=stock_balances.value+excluded.value;")?;
+    }
+    Ok(())
+}
+
+fn content_hash(d:&QueuedDocument)->String {
+    // serde_json's default map uses sorted keys, recursively, giving a canonical payload.
+    hash(&serde_json::json!([d.device_id,d.printed_number,d.document_type,d.payload,d.document_time]).to_string())
+}
+fn check_content(db:&Connection,d:&QueuedDocument)->rusqlite::Result<bool> {
+    let old:Option<Option<String>>=db.query_row("SELECT content_hash FROM sync_processed WHERE global_id=?1",[&d.global_id],|r|r.get(0)).optional()?;
+    match old {
+        None=>Ok(false),
+        Some(Some(h)) if h==content_hash(d)=>Ok(true),
+        // Historical records have no verifiable content: fail closed instead of trusting a reused ID.
+        _=>Err(vi("Mã phiếu đã tồn tại với nội dung khác hoặc chưa xác minh; không thể ghi lại.")),
+    }
+}
+fn bound_actor(db:&Connection,id:&str,token:&str,name:&str,role:&str)->rusqlite::Result<()> {
+    if !authorized(db,id,token)? {return Err(vi("Thiết bị chưa ghép nối hoặc đã bị thu hồi; hãy ghép nối lại."))}
+    let (n,r):(String,String)=db.query_row("SELECT user_name,user_role FROM sync_devices WHERE device_id=?1",[id],|row|Ok((row.get(0)?,row.get(1)?)))?;
+    if n.is_empty() || n!=name || r!=role || !matches!(r.as_str(),"director"|"accountant") {return Err(vi("Người dùng hoặc quyền không khớp thiết bị; hãy ghép nối lại."))}
+    Ok(())
+}
+fn allowed(role:&str,d:&QueuedDocument)->bool {
+    match role {
+        "director"=>true,
+        "accountant"=>match d.document_type.as_str() {
+            "sale"|"purchase"|"customer_payment"|"supplier_payment"|"expense"|"transfer"|"transfer_receipt"|"return"|"customer_payment_cancel"|"supplier_payment_cancel"|"expense_cancel"=>true,
+            "stocktake"=>d.payload["kind"]=="periodic",
+            _=>false,
+        },
+        _=>false,
+    }
+}
+
+fn original_for_correction(db:&Connection,kind:&str,id:i64)->rusqlite::Result<Option<String>> {
+    let original=db.query_row("SELECT global_id FROM sync_local_documents WHERE local_type=?1 AND local_id=?2",params![kind,id],|r|r.get(0)).optional()?;
+    if original.is_none() && state_value(db,"device_token")?.is_some() { return Err(vi("Phiếu gốc phải đồng bộ trước; chỉ có thể xử lý phiếu này trên máy chủ.")); }
+    Ok(original)
+}
+fn enqueue_correction(tx:&Transaction<'_>,kind:&str,original:&str,time:i64,new_payload:Option<serde_json::Value>,new_id:Option<i64>)->rusqlite::Result<()> {
+    let(g,p,d)=next_identity(tx,time)?;
+    let payload=serde_json::json!({"original_global_id":original,"new_document":new_payload});
+    enqueue_tx(tx,&QueuedDocument{global_id:g.clone(),printed_number:p,device_id:d,document_type:kind.into(),payload,document_time:time},false)?;
+    if let Some(id)=new_id {tx.execute("INSERT INTO sync_local_documents VALUES(?1,?2,?3)",params![kind.split('_').next().unwrap_or(""),id,g])?;}
+    Ok(())
+}
+pub fn cancel_sale_and_enqueue(db:&mut Connection,id:i64,time:i64)->rusqlite::Result<()> {
+    if crate::governance::current_actor(db)?.role=="accountant" {return crate::sales::cancel_sale(db,id,time)}
+    crate::governance::require_director(db)?;
+    let original=original_for_correction(db,"sale",id)?;
+    let tx=db.transaction()?;begin_delta(&tx)?;
+    crate::sales::cancel_sale_tx(&tx,id,time)?;
+    if let Some(g)=original {enqueue_correction(&tx,"sale_cancel",&g,time,None,None)?;}
+    crate::governance::audit_tx(&tx,"approve_cancellation","sale",&id.to_string(),"{\"direct\":true}")?;
+    tx.commit()
+}
+pub fn cancel_purchase_and_enqueue(db:&mut Connection,id:i64,time:i64)->rusqlite::Result<()> {
+    if crate::governance::current_actor(db)?.role=="accountant" {return crate::purchasing::cancel_purchase(db,id,time)}
+    crate::governance::require_director(db)?;
+    let original=original_for_correction(db,"purchase",id)?;
+    let tx=db.transaction()?;begin_delta(&tx)?;
+    crate::purchasing::cancel_purchase_tx(&tx,id,time)?;
+    if let Some(g)=original {enqueue_correction(&tx,"purchase_cancel",&g,time,None,None)?;}
+    crate::governance::audit_tx(&tx,"approve_cancellation","purchase",&id.to_string(),"{\"direct\":true}")?;
+    tx.commit()
+}
+pub fn replace_sale_and_enqueue(db:&mut Connection,old:i64,customer:i64,tier:&str,time:i64,discount:i64,paid:i64,lines:Vec<crate::sales::SaleInputLine>)->rusqlite::Result<i64> {
+    crate::governance::require_director(db)?;
+    let original=original_for_correction(db,"sale",old)?;
+    let tx=db.transaction()?;begin_delta(&tx)?;
+    crate::sales::cancel_sale_tx(&tx,old,time)?;
+    let id=crate::sales::create_sale_tx(&tx,customer,tier,time,discount,paid,lines)?;
+    if let Some(g)=original {let payload=sale_payload(&tx,id)?;enqueue_correction(&tx,"sale_replace",&g,time,Some(payload),Some(id))?;}
+    tx.commit()?;Ok(id)
+}
+pub fn replace_purchase_and_enqueue(db:&mut Connection,old:i64,supplier:i64,time:i64,basis:&str,freight:i64,discount:i64,paid:i64,lines:Vec<crate::purchasing::PurchaseInputLine>)->rusqlite::Result<i64> {
+    crate::governance::require_director(db)?;
+    let original=original_for_correction(db,"purchase",old)?;
+    let tx=db.transaction()?;begin_delta(&tx)?;
+    let id=crate::purchasing::replace_purchase_tx(&tx,old,supplier,time,basis,freight,discount,paid,lines)?;
+    if let Some(g)=original {let payload=purchase_payload(&tx,id)?;enqueue_correction(&tx,"purchase_replace",&g,time,Some(payload),Some(id))?;}
+    tx.commit()?;Ok(id)
+}
+pub fn create_stocktake_and_enqueue(db:&mut Connection,document_id:&str,kind:&str,time:i64,reason:&str,lines:Vec<crate::stocktake::StocktakeLine>)->rusqlite::Result<crate::stocktake::StocktakeResult> {
+    crate::stocktake::migrate(db)?;
+    let tx=db.transaction()?;begin_delta(&tx)?;
+    let wire=lines.iter().map(|l|{
+        let product:String=tx.query_row("SELECT code FROM products WHERE id=?1",[l.product_id],|r|r.get(0))?;
+        let warehouse:String=tx.query_row("SELECT code FROM warehouses WHERE id=?1",[l.warehouse_id],|r|r.get(0))?;
+        Ok(serde_json::json!({"product_code":product,"warehouse_code":warehouse,"quantity_milli":l.quantity_milli,"unit_cost":l.unit_cost}))
+    }).collect::<rusqlite::Result<Vec<_>>>()?;
+    let result=crate::stocktake::create_stocktake_tx(&tx,document_id,kind,time,reason,lines)?;
+    let(g,p,d)=next_identity(&tx,time)?;
+    enqueue_tx(&tx,&QueuedDocument{global_id:g,printed_number:p,device_id:d,document_type:"stocktake".into(),payload:serde_json::json!({"document_id":document_id,"kind":kind,"reason":reason,"lines":wire}),document_time:time},false)?;
+    tx.commit()?;Ok(result)
+}
+
+#[derive(Clone,Debug,Serialize,Deserialize)]
+pub struct SyncConflict {
+    pub global_id:String, pub kind:String, pub device_id:String, pub user_name:String,
+    pub original_global_id:String, pub party_code:String, pub amount:i64,
+    pub owed_at_conflict:i64, pub excess:i64, pub payload:serde_json::Value,
+    pub status:String, pub resolution:Option<String>, pub applied_amount:i64,
+    pub excess_amount:i64, pub resolved_at:Option<i64>,
+}
+pub fn list_sync_conflicts(db:&Connection)->rusqlite::Result<Vec<SyncConflict>> {
+    let mut s=db.prepare("SELECT global_id,kind,device_id,user_name,original_global_id,party_code,amount,owed_at_conflict,excess,payload_json,status,resolution,applied_amount,excess_amount,resolved_at FROM sync_conflicts ORDER BY global_id")?;
+    let rows=s.query_map([],|r|{
+        let raw:String=r.get(9)?;
+        Ok(SyncConflict{global_id:r.get(0)?,kind:r.get(1)?,device_id:r.get(2)?,user_name:r.get(3)?,original_global_id:r.get(4)?,party_code:r.get(5)?,amount:r.get(6)?,owed_at_conflict:r.get(7)?,excess:r.get(8)?,payload:serde_json::from_str(&raw).map_err(|_|rusqlite::Error::InvalidQuery)?,status:r.get(10)?,resolution:r.get(11)?,applied_amount:r.get(12)?,excess_amount:r.get(13)?,resolved_at:r.get(14)?})
+    })?.collect();rows
+}
+fn save_conflict(db:&Connection,c:&SyncConflict)->rusqlite::Result<()> {
+    db.execute("INSERT INTO sync_conflicts VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15) ON CONFLICT(global_id) DO UPDATE SET status=excluded.status,resolution=excluded.resolution,applied_amount=excluded.applied_amount,excess_amount=excluded.excess_amount,resolved_at=excluded.resolved_at",params![c.global_id,c.kind,c.device_id,c.user_name,c.original_global_id,c.party_code,c.amount,c.owed_at_conflict,c.excess,c.payload.to_string(),c.status,c.resolution,c.applied_amount,c.excess_amount,c.resolved_at])?;Ok(())
+}
+fn payment_conflict(tx:&Transaction<'_>,d:&QueuedDocument,original_id:i64,customer:bool)->rusqlite::Result<bool> {
+    let amount=d.payload["amount"].as_i64().unwrap_or(0);
+    let owed=crate::ledgers::owed(tx,if customer{"sale"}else{"purchase"},original_id)?.max(0);
+    let status:String=tx.query_row(if customer{"SELECT status FROM sales WHERE id=?1"}else{"SELECT status FROM purchases WHERE id=?1"},[original_id],|r|r.get(0))?;
+    let code_key=if customer{"customer_code"}else{"supplier_code"};
+    let original_key=if customer{"sale_global_id"}else{"purchase_global_id"};
+    let actual_code:String=tx.query_row(if customer{"SELECT c.code FROM customers c JOIN sales s ON c.id=s.customer_id WHERE s.id=?1"}else{"SELECT c.code FROM suppliers c JOIN purchases p ON c.id=p.supplier_id WHERE p.id=?1"},[original_id],|r|r.get(0))?;
+    if d.payload[code_key].as_str()!=Some(actual_code.as_str()) {return Err(vi("Mã đối tác không khớp phiếu gốc."))}
+    if status!="posted" || amount<=0 {return Err(vi("Phiếu gốc hoặc số tiền thanh toán không hợp lệ."))}
+    if amount<=owed {return Ok(false)}
+    let user_name=tx.query_row("SELECT user_name FROM sync_devices WHERE device_id=?1",[&d.device_id],|r|r.get(0)).optional()?.unwrap_or_default();
+    save_conflict(tx,&SyncConflict{global_id:d.global_id.clone(),kind:d.document_type.clone(),device_id:d.device_id.clone(),user_name,original_global_id:d.payload[original_key].as_str().unwrap_or("").into(),party_code:actual_code,amount,owed_at_conflict:owed,excess:amount-owed,payload:d.payload.clone(),status:"pending".into(),resolution:None,applied_amount:0,excess_amount:0,resolved_at:None})?;
+    Ok(true)
+}
+fn require_conflict_server(db:&Connection)->rusqlite::Result<()> {
+    crate::governance::require_director(db)?;
+    if state_value(db,"device_token")?.is_some(){return Err(vi("Chỉ Giám đốc trên máy chủ được xử lý xung đột."))}Ok(())
+}
+pub fn resolve_sync_conflict(db:&mut Connection,global:&str,resolution:&str,time:i64)->rusqlite::Result<()> {
+    require_conflict_server(db)?;
+    if !matches!(resolution,"apply_partial_refund_excess"|"refund_full"){return Err(vi("Cách xử lý xung đột không hợp lệ."))}
+    let tx=db.transaction()?;
+    let mut c=list_sync_conflicts(&tx)?.into_iter().find(|c|c.global_id==global).ok_or_else(||vi("Không tìm thấy xung đột."))?;
+    if c.status!="pending" {return Err(vi("Xung đột đã được xử lý."))}
+    let customer=c.kind=="customer_payment";
+    let id:i64=tx.query_row("SELECT local_id FROM sync_local_documents WHERE local_type=?1 AND global_id=?2",params![if customer{"sale"}else{"purchase"},c.original_global_id],|r|r.get(0))?;
+    let owed=crate::ledgers::owed(&tx,if customer{"sale"}else{"purchase"},id)?.max(0);
+    let applied=if resolution=="refund_full"{0}else{c.amount.min(owed)};
+    if applied>0 {
+        let payment=if customer {crate::ledgers::create_customer_payment_tx(&tx,global,id,time,applied)?}else{crate::ledgers::create_supplier_payment_tx(&tx,global,id,time,applied)?};
+        tx.execute("INSERT INTO sync_local_documents VALUES(?1,?2,?3)",params![c.kind,payment,global])?;
+        apply_deferred_cancellation(&tx,global)?;
+    }
+    let excess=c.amount-applied;
+    let party:i64=tx.query_row(if customer{"SELECT customer_id FROM sales WHERE id=?1"}else{"SELECT supplier_id FROM purchases WHERE id=?1"},[id],|r|r.get(0))?;
+    tx.execute("INSERT INTO sync_refunds(global_id,kind,party_id,amount,status,created_at,paid_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![global,c.kind,party,excess,if resolution=="refund_full" || excess==0{"paid"}else{"pending"},time,if resolution=="refund_full"{Some(time)}else{None}])?;
+    c.status="resolved".into();c.resolution=Some(resolution.into());c.applied_amount=applied;c.excess_amount=excess;c.resolved_at=Some(time);save_conflict(&tx,&c)?;
+    crate::governance::audit_tx(&tx,"resolve_sync_conflict","sync_conflict",global,&serde_json::json!({"resolution":resolution,"applied":applied,"excess":excess}).to_string())?;
+    tx.commit()
+}
+pub fn mark_sync_refund_paid(db:&mut Connection,global:&str,time:i64)->rusqlite::Result<()> {
+    require_conflict_server(db)?;let tx=db.transaction()?;
+    if tx.execute("UPDATE sync_refunds SET status='paid',paid_at=?1 WHERE global_id=?2 AND status='pending'",params![time,global])?!=1{return Err(vi("Khoản hoàn không còn chờ thanh toán."))}
+    crate::governance::audit_tx(&tx,"pay_sync_refund","sync_conflict",global,"{}")?;tx.commit()
+}
+
+#[derive(Clone,Debug,Serialize,Deserialize)]
+pub struct PullRequest {
+    pub device_id:String, pub token:String,
+    #[serde(default)] pub user_name:String, #[serde(default)] pub user_role:String,
+    #[serde(default)] pub offset:usize, #[serde(default)] pub snapshot_id:Option<String>,
+}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+pub struct PullPage {
+    pub snapshot_at:i64, pub snapshot_id:String, pub rows:Vec<serde_json::Value>, pub next_offset:Option<usize>,
+}
+/// Materialize one consistent snapshot for the authenticated device before paging it.
+pub fn apply_pull(db:&Connection,request:&PullRequest,now:i64)->rusqlite::Result<PullPage> {
+    migrate(db)?;crate::ledgers::migrate(db)?;
+    bound_actor(db,&request.device_id,&request.token,&request.user_name,&request.user_role)?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS sync_pull_sessions(device_id TEXT PRIMARY KEY,snapshot_id TEXT NOT NULL,snapshot_at INTEGER NOT NULL)")?;
+    let tx=db.unchecked_transaction()?;
+    if request.snapshot_id.is_none() {
+        if request.offset!=0{return Err(vi("Trang đồng bộ không hợp lệ; hãy kéo lại từ đầu."))}
+        tx.execute("DELETE FROM sync_pull_rows WHERE device_id=?1",[&request.device_id])?;
+        let id:String=tx.query_row("SELECT lower(hex(randomblob(16)))",[],|r|r.get(0))?;
+        tx.execute("INSERT INTO sync_pull_sessions VALUES(?1,?2,?3) ON CONFLICT(device_id) DO UPDATE SET snapshot_id=excluded.snapshot_id,snapshot_at=excluded.snapshot_at",params![request.device_id,id,now])?;
+        let snapshot=pull_snapshot(&tx,now)?;
+        let mut rows=Vec::new();
+        for s in snapshot.stock {rows.push(serde_json::json!({"kind":"stock","data":s}));}
+        for n in snapshot.negative_stock {rows.push(serde_json::json!({"kind":"negative","data":n}));}
+        for (g,c) in snapshot.confirmations {
+            let own:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sync_processed WHERE global_id=?1 AND device_id=?2)",params![g,request.device_id],|r|r.get(0))?;
+            if own {rows.push(serde_json::json!({"kind":"confirmation","data":[g,c]}));}
+        }
+        for c in list_sync_conflicts(&tx)?.into_iter().filter(|c|c.device_id==request.device_id) {rows.push(serde_json::json!({"kind":"conflict","data":c}));}
+        for c in crate::sales::customers(&tx)? {
+            rows.push(serde_json::json!({"kind":"customer","data":{"code":c.code,"receivable":c.receivable,"refund":crate::ledgers::customer_refund_payable(&tx,c.id)?}}));
+        }
+        for (index,row) in rows.iter().enumerate() {
+            tx.execute("INSERT INTO sync_pull_rows VALUES(?1,?2,?3,?4)",params![request.device_id,index as i64,now,row.to_string()])?;
+        }
+    }
+    let (snapshot_id,snapshot_at):(String,i64)=tx.query_row("SELECT snapshot_id,snapshot_at FROM sync_pull_sessions WHERE device_id=?1",[&request.device_id],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    if request.snapshot_id.as_ref().is_some_and(|id|id!=&snapshot_id){return Err(vi("Ảnh chụp đã thay đổi; hãy đồng bộ lại từ đầu."))}
+    let data=tx.prepare("SELECT payload FROM sync_pull_rows WHERE device_id=?1 AND row_index>=?2 ORDER BY row_index LIMIT ?3")?.query_map(params![request.device_id,request.offset as i64,(PULL_MAX_ROWS+1) as i64],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut page=PullPage{snapshot_id,snapshot_at,rows:Vec::new(),next_offset:None};
+    for raw in &data {
+        if page.rows.len()==PULL_MAX_ROWS{break}
+        page.rows.push(serde_json::from_str(raw).map_err(|_|rusqlite::Error::InvalidQuery)?);
+        page.next_offset=Some(request.offset+page.rows.len());
+        if serde_json::to_vec(&page).map_err(|_|rusqlite::Error::InvalidQuery)?.len()+8>PULL_MAX_BYTES {page.rows.pop();break}
+    }
+    if page.rows.is_empty() && !data.is_empty(){return Err(vi("Một dòng ảnh chụp vượt giới hạn byte đồng bộ."))}
+    page.next_offset=if page.rows.len()<data.len(){Some(request.offset+page.rows.len())}else{None};
+    tx.commit()?;Ok(page)
+}
+
+pub(crate) fn receive_snapshot(db:&mut Connection,rows:&[serde_json::Value],snapshot_at:i64)->rusqlite::Result<()> {
+    let tx=db.transaction()?;
+    tx.execute_batch("DELETE FROM sync_server_stock; DELETE FROM sync_negative_stock; DELETE FROM sync_stock_adjustments; DELETE FROM sync_customer_adjustments;")?;
+    let mut customer_rows=Vec::new();
+    for row in rows {
+        let d=&row["data"];
+        match row["kind"].as_str().unwrap_or("") {
+            "stock"=>{let s:StockSnapshot=serde_json::from_value(d.clone()).map_err(|_|rusqlite::Error::InvalidQuery)?;
+                tx.execute("INSERT INTO sync_server_stock VALUES(?1,?2,?3,?4)",params![s.product_code,s.warehouse_code,s.quantity_milli,s.value])?;},
+            "negative"=>{let n:NegativeStock=serde_json::from_value(d.clone()).map_err(|_|rusqlite::Error::InvalidQuery)?;
+                tx.execute("INSERT INTO sync_negative_stock VALUES(?1,?2,?3,?4,?5)",params![n.product_code,n.warehouse_code,n.quantity_milli,n.product_name,n.warehouse_name])?;},
+            "confirmation"=>{let(g,c):(String,String)=serde_json::from_value(d.clone()).map_err(|_|rusqlite::Error::InvalidQuery)?;
+                tx.execute("UPDATE sync_outbox SET warehouse_confirmation=?1 WHERE global_id=?2",params![c,g])?;},
+            "conflict"=>{let c:SyncConflict=serde_json::from_value(d.clone()).map_err(|_|rusqlite::Error::InvalidQuery)?;
+                save_conflict(&tx,&c)?;
+                tx.execute("UPDATE sync_outbox SET status=?1 WHERE global_id=?2",params![if c.status=="pending"{"conflict"}else{"acked"},c.global_id])?;},
+            "customer"=>customer_rows.push(d.clone()),
+            _=>return Err(vi("Loại dòng ảnh chụp không hợp lệ.")),
+        }
+    }
+    crate::purchasing::rebuild_balances(&tx)?;
+    // Missing server rows become only unacknowledged deltas, including keys with no local history.
+    tx.execute_batch("INSERT INTO sync_stock_adjustments
+        SELECT k.product_id,k.warehouse_id,COALESCE(s.quantity,0)+COALESCE(d.quantity,0)-COALESCE(b.quantity,0),COALESCE(s.value,0)+COALESCE(d.value,0)-COALESCE(b.value,0)
+        FROM (SELECT product_id,warehouse_id FROM stock_balances UNION SELECT product_id,warehouse_id FROM sync_outbox_stock_delta UNION SELECT p.id,w.id FROM sync_server_stock s JOIN products p ON p.code=s.product_code JOIN warehouses w ON w.code=s.warehouse_code) k
+        JOIN products p ON p.id=k.product_id JOIN warehouses w ON w.id=k.warehouse_id
+        LEFT JOIN sync_server_stock s ON s.product_code=p.code AND s.warehouse_code=w.code
+        LEFT JOIN stock_balances b ON b.product_id=k.product_id AND b.warehouse_id=k.warehouse_id
+        LEFT JOIN (SELECT d.product_id,d.warehouse_id,SUM(d.quantity) quantity,SUM(d.value) value FROM sync_outbox_stock_delta d JOIN sync_outbox o ON o.global_id=d.global_id WHERE o.status IN('pending','sent','failed','conflict') GROUP BY d.product_id,d.warehouse_id) d ON d.product_id=k.product_id AND d.warehouse_id=k.warehouse_id;")?;
+    apply_stock_adjustments(&tx)?;
+    for c in crate::sales::customers(&tx)? {
+        let remote=customer_rows.iter().find(|r|r["code"].as_str()==Some(c.code.as_str()));
+        let delta:i64=tx.query_row("SELECT COALESCE(SUM(d.amount),0) FROM sync_outbox_customer_delta d JOIN sync_outbox o ON o.global_id=d.global_id WHERE d.customer_id=?1 AND o.status IN('pending','sent','failed','conflict')",[c.id],|r|r.get(0))?;
+        let target=remote.and_then(|r|r["receivable"].as_i64()).unwrap_or(0)+delta;
+        let refund=remote.and_then(|r|r["refund"].as_i64()).unwrap_or(0);
+        tx.execute("INSERT INTO sync_customer_adjustments VALUES(?1,?2,?3)",params![c.id,target-crate::ledgers::raw_customer_balance(&tx,c.id)?,refund-crate::ledgers::raw_customer_refund_payable(&tx,c.id)?])?;
+    }
+    for (key,value) in [("stock_snapshot_at",snapshot_at),("last_success_at",unix_now())] {
+        tx.execute("INSERT INTO sync_state VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![key,value.to_string()])?;
+    }
+    tx.commit()
+}
+
+pub fn store_pairing_actor(db:&Connection,name:&str,role:&str)->rusqlite::Result<()>{
+    for (key,value) in [("bound_user_name",name),("bound_user_role",role)]{db.execute("INSERT INTO sync_state VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![key,value])?;}Ok(())
+}
+
+pub fn store_paired_device(db:&Connection,token:&str,name:&str,role:&str)->rusqlite::Result<()>{
+    if name.trim().is_empty() || !matches!(role,"director"|"accountant"){return Err(vi("Người dùng ghép nối không hợp lệ."))}
+    let tx=db.unchecked_transaction()?;store_pairing_actor(&tx,name,role)?;
+    tx.execute("INSERT INTO sync_state VALUES('device_token',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[token])?;tx.commit()
+}
+
+pub(crate) fn pending_batches(db:&Connection,mut req:PushRequest)->rusqlite::Result<Vec<PushRequest>> {
+    req.documents.clear();
+    let mut batches=Vec::new();
+    for doc in pending(db)? {
+        req.documents.push(doc.clone());
+        if req.documents.len()>PUSH_MAX_DOCUMENTS || serde_json::to_vec(&req).map_err(|_|rusqlite::Error::InvalidQuery)?.len()>PUSH_MAX_BYTES {
+            req.documents.pop();
+            if !req.documents.is_empty(){batches.push(req.clone());req.documents.clear();}
+            req.documents.push(doc.clone());
+            if serde_json::to_vec(&req).map_err(|_|rusqlite::Error::InvalidQuery)?.len()>PUSH_MAX_BYTES {
+                db.execute("UPDATE sync_outbox SET status='failed',attempts=attempts+1,last_error='Phiếu vượt giới hạn byte đồng bộ; cần xử lý trên máy chủ.' WHERE global_id=?1",[&doc.global_id])?;
+                req.documents.clear();
+            }
+        }
+    }
+    if !req.documents.is_empty(){batches.push(req);}
+    Ok(batches)
 }

@@ -16,7 +16,7 @@ fn fixture() -> (Connection, i64, i64, i64, i64, String) {
     let s = purchasing::save_supplier(&db, None, "S", "Nhà cung cấp giả").unwrap();
     buy(&mut db, s, w, p, 1, 1_000_000);
     let code = create_pairing_code(&db, 100).unwrap();
-    let token = pair_device(&db, &code, "INVENTED", 101).unwrap();
+    let token = pair_device(&db, &code, "INVENTED", "Giám đốc giả", "director", 101).unwrap();
     (db, w, p, u, s, token)
 }
 
@@ -59,7 +59,7 @@ fn sale_and_returns(sold: i64, parts: &[i64]) -> Vec<QueuedDocument> {
 
 fn push(db: &mut Connection, token: &str, docs: Vec<QueuedDocument>) -> PushResponse {
     let reply = apply_push(db, &PushRequest { protocol_version: PROTOCOL_VERSION,
-        device_id: "INVENTED".into(), token: token.into(), documents: docs }, 200).unwrap();
+        device_id: "INVENTED".into(), token: token.into(), user_name: "Giám đốc giả".into(), user_role: "director".into(), documents: docs }, 200).unwrap();
     assert!(reply.acks.iter().all(|a| a.accepted), "{reply:?}");
     reply
 }

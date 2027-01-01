@@ -727,6 +727,28 @@ business data, credentials or server addresses may ever be committed.
   Only derived caches/cursors are replaceable; corrections still append new
   entries through the normal authorization and period guards.
 
+### 8.3 Interrupted local-write review (B002, 2027-01-02)
+
+- A stale pending browser record can be isolated without changing its original
+  ID, scope or payload. The browser archives the original first; the database
+  stores an immutable hold and audit before the active slot is released. No
+  isolation or inspection operation posts the original business command.
+- Replay remains bound to its original scope. A separate read-only recovery
+  path returns only outcome and request identity to the original profile or a
+  director. Established scope ownership includes device identity. Unowned
+  pre-upgrade scopes are director-only; another profile receives no payload.
+- Isolation permanently tombstones the original ID. Until director review,
+  equivalent receipt content is held; absent a receipt, the command is held
+  conservatively. Other commands, and different content where a receipt digest
+  is known, use the current scope. Existing receipts and outbox remain intact.
+- Under the serialized write boundary, no receipt plus a recorded same-device
+  original scope after tombstoning proves no posting survived here. A director
+  may explicitly review that absence or an existing definite receipt, with a
+  required note and atomic audit. A later new transaction must be deliberate;
+  the old ID can never be rebound or reposted. Unknown scopes without a receipt
+  stay uncertain. Review never invents an acknowledgement or changes history.
+
+
 ## 9. Non-goals for v1
 
 - VAT e-invoicing, payroll, multi-company, public cloud hosting,

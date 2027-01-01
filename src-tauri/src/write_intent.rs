@@ -45,6 +45,14 @@ pub fn migrate(db:&Connection)->rusqlite::Result<()> {
     for (name,definition) in [("scope_digest","TEXT NOT NULL DEFAULT ''"),("outcome","TEXT NOT NULL DEFAULT 'posted'"),("request_id","INTEGER")] {
         if !columns.iter().any(|c|c==name) { db.execute_batch(&format!("ALTER TABLE write_intents ADD COLUMN {name} {definition}"))?; }
     }
+    db.execute_batch("CREATE TABLE IF NOT EXISTS write_scope_owners(scope_digest TEXT PRIMARY KEY,principal TEXT NOT NULL,device TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS write_intent_holds(intent_id TEXT PRIMARY KEY,scope_digest TEXT NOT NULL,command TEXT NOT NULL,content_json TEXT,created_at INTEGER NOT NULL DEFAULT(unixepoch()));
+      CREATE TABLE IF NOT EXISTS write_intent_reviews(intent_id TEXT PRIMARY KEY,reviewed_by TEXT NOT NULL,note TEXT NOT NULL,reviewed_at INTEGER NOT NULL DEFAULT(unixepoch()));")?;
+    for table in ["write_scope_owners","write_intent_holds","write_intent_reviews"] {
+        for action in ["UPDATE","DELETE"] {
+            db.execute_batch(&format!("CREATE TRIGGER IF NOT EXISTS {table}_no_{action} BEFORE {action} ON {table} BEGIN SELECT RAISE(ABORT,'immutable recovery evidence'); END;"))?;
+        }
+    }
     Ok(())
 }
 
@@ -100,8 +108,13 @@ fn execute_inner<T:Serialize>(db:&Connection,id:&str,expected_scope:&str,command
     migrate(db).map_err(|e|e.to_string())?;
     let tx=scope(db).map_err(|e|e.to_string())?;
     authorize_scope(&tx,expected_scope).map_err(|e|e.to_string())?;
+    register_current_scope(&tx).map_err(|e|e.to_string())?;
+    let held:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM write_intent_holds WHERE intent_id=?1)",[id],|r|r.get(0)).map_err(|e|e.to_string())?;
+    if held {return Err(HOLD_MESSAGE.into());}
     // Canonical JSON has sorted object keys. Receipts retain a digest, never the raw payload.
     let content=serde_json::json!({"sha256":digest(content.to_string().as_bytes())}).to_string();
+    let equivalent:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM write_intent_holds h WHERE h.command=?1 AND (h.content_json IS NULL OR h.content_json=?2) AND NOT EXISTS(SELECT 1 FROM write_intent_reviews r WHERE r.intent_id=h.intent_id))",params![command,content],|r|r.get(0)).map_err(|e|e.to_string())?;
+    if equivalent {return Err(HOLD_MESSAGE.into());}
     let prior:Option<(String,String)>=tx.query_row("SELECT command,content_json FROM write_intents WHERE intent_id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e|e.to_string())?;
     if let Some((old_command,old_content))=prior {
         if old_command!=command || old_content!=content {return Err("Xung đột: cùng mã ý định ghi nhưng nội dung khác. Tra cứu chứng từ gốc trước khi tiếp tục.".into());}
@@ -128,4 +141,77 @@ fn execute_inner<T:Serialize>(db:&Connection,id:&str,expected_scope:&str,command
     tx.execute("INSERT INTO write_intents(intent_id,command,content_json,result_json,error,voucher_code,scope_digest,outcome,request_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",params![id,command,content,result.to_string(),error,code,expected_scope,outcome,request_id]).map_err(|e|e.to_string())?;
     tx.commit().map_err(|e|e.to_string())?;
     error.map_or(Ok(result),Err)
+}
+
+// Recovery authority is independent of write scope. No business payload crosses this API.
+const HOLD_MESSAGE:&str="Giao dịch tương đương đang được giữ để đối soát. Hãy kiểm tra giao dịch gốc trước khi ghi mới.";
+fn recovery_error()->rusqlite::Error {rusqlite::Error::InvalidParameterName("Chỉ người lập hoặc Giám đốc được xem kết quả giao dịch này.".into())}
+fn principal(db:&Connection)->rusqlite::Result<String> {
+    let actor=crate::governance::authenticated_actor(db)?;
+    let device:String=db.query_row("SELECT device FROM write_context WHERE id=1",[],|r|r.get(0))?;
+    Ok(digest(serde_json::json!([actor.id,actor.name,actor.machine_id,device]).to_string().as_bytes()))
+}
+pub fn register_current_scope(db:&Connection)->rusqlite::Result<()> {
+    let current=current_scope(db)?;
+    let device:String=db.query_row("SELECT device FROM write_context WHERE id=1",[],|r|r.get(0))?;
+    db.execute("INSERT OR IGNORE INTO write_scope_owners VALUES(?1,?2,?3)",params![current,principal(db)?,device])?;
+    Ok(())
+}
+pub fn quarantine(db:&Connection,id:&str,original_scope:&str,command:&str)->rusqlite::Result<bool> {
+    crate::governance::authenticated_actor(db)?;
+    if id.len()<16 || id.len()>160 || command.is_empty() || !command.bytes().all(|b|b.is_ascii_lowercase() || b==b'_') {return Err(recovery_error());}
+    let tx=scope(db)?;
+    // Repeating isolation is idempotent. Never replace the original binding.
+    let prior:Option<(String,String)>=tx.query_row("SELECT scope_digest,command FROM write_intent_holds WHERE intent_id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+    if let Some(prior)=prior {
+        if prior!=(original_scope.into(),command.into()){return Err(recovery_error());}
+        return Ok(true);
+    }
+    let receipt:Option<(String,String,String)>=tx.query_row("SELECT scope_digest,command,content_json FROM write_intents WHERE intent_id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+    let content=if let Some((stored_scope,stored_command,content))=receipt {
+        if stored_scope!=original_scope || stored_command!=command{return Err(recovery_error());}
+        // Older receipts may store canonical content rather than a digest.
+        let value:Value=serde_json::from_str(&content).map_err(|_|recovery_error())?;
+        Some(if value.get("sha256").is_some(){content}else{serde_json::json!({"sha256":digest(content.as_bytes())}).to_string()})
+    }else{None};
+    tx.execute("INSERT INTO write_intent_holds(intent_id,scope_digest,command,content_json) VALUES(?1,?2,?3,?4)",params![id,original_scope,command,content])?;
+    crate::governance::audit_tx(&tx,"quarantine_write_intent","write_intent",id,"{}")?;
+    tx.commit()?;Ok(true)
+}
+#[derive(Serialize)]
+pub struct RecoveryStatus { pub intent_id:String,pub outcome:String,pub request_id:Option<i64>,pub reviewed:bool,pub can_review:bool }
+pub fn inspect_held(db:&Connection,id:&str)->rusqlite::Result<RecoveryStatus> {
+    let actor=crate::governance::authenticated_actor(db)?;
+    let bound:Option<String>=db.query_row("SELECT o.principal FROM write_intent_holds h LEFT JOIN write_scope_owners o ON o.scope_digest=h.scope_digest WHERE h.intent_id=?1",[id],|r|r.get(0)).optional()?.flatten();
+    if actor.role!=crate::governance::DIRECTOR && bound.as_deref()!=Some(&principal(db)?){return Err(recovery_error());}
+    let exists:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM write_intent_holds WHERE intent_id=?1)",[id],|r|r.get(0))?;
+    if !exists{return Err(recovery_error());}
+    let result:Option<(String,Option<i64>,Option<String>)>=db.query_row("SELECT w.outcome,w.request_id,w.error FROM write_intents w JOIN write_intent_holds h ON h.intent_id=w.intent_id AND h.scope_digest=w.scope_digest AND h.command=w.command WHERE h.intent_id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+    // Isolation and posting serialize on the database mutex/transaction. A known
+    // same-device scope plus the permanent tombstone makes absence conclusive here.
+    let local_origin:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM write_intent_holds h JOIN write_scope_owners o ON o.scope_digest=h.scope_digest JOIN write_context c ON c.device=o.device WHERE h.intent_id=?1)",[id],|r|r.get(0))?;
+    let (outcome,request_id)=match result {
+        Some((name,request,error)) if name!="posted" || error.is_none() => (serde_json::from_value::<Outcome>(Value::String(name)).unwrap_or(Outcome::Uncertain),request),
+        None if local_origin=>{return recovery_status(db,id,"not_posted".into(),None,actor.role==crate::governance::DIRECTOR);},
+        _=>(Outcome::Uncertain,None),
+    };
+    recovery_status(db,id,serde_json::to_value(outcome).unwrap().as_str().unwrap().into(),request_id,actor.role==crate::governance::DIRECTOR)
+}
+fn recovery_status(db:&Connection,id:&str,outcome:String,request_id:Option<i64>,director:bool)->rusqlite::Result<RecoveryStatus> {
+    let reviewed:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM write_intent_reviews WHERE intent_id=?1)",[id],|r|r.get(0))?;
+    let can_review=director && outcome!="uncertain" && !reviewed;
+    Ok(RecoveryStatus{intent_id:id.into(),outcome,request_id,reviewed,can_review})
+}
+pub fn held_list(db:&Connection)->rusqlite::Result<Vec<RecoveryStatus>> {
+    let actor=crate::governance::authenticated_actor(db)?;
+    let ids=db.prepare("SELECT h.intent_id FROM write_intent_holds h LEFT JOIN write_scope_owners o ON o.scope_digest=h.scope_digest WHERE ?1 OR o.principal=?2 ORDER BY h.created_at,h.intent_id")?.query_map(params![actor.role==crate::governance::DIRECTOR,principal(db)?],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    ids.into_iter().map(|id|inspect_held(db,&id)).collect()
+}
+pub fn review_held(db:&Connection,id:&str,note:&str)->rusqlite::Result<()> {
+    crate::governance::require_director(db)?;
+    let tx=scope(db)?;let status=inspect_held(&tx,id)?;
+    if !status.can_review || note.trim().is_empty(){return Err(rusqlite::Error::InvalidParameterName("Chưa đủ bằng chứng để kết thúc đối soát, hoặc thiếu ghi chú kiểm tra giao dịch gốc.".into()));}
+    tx.execute("INSERT INTO write_intent_reviews(intent_id,reviewed_by,note) VALUES(?1,?2,?3)",params![id,principal(&tx)?,note.trim()])?;
+    crate::governance::audit_tx(&tx,"review_write_intent","write_intent",id,"{}")?;
+    tx.commit()
 }

@@ -145,3 +145,6 @@ replay!(p0_loan_draw,"post_loan",json!({"entry":{"contract":"FAKE-L","reference"
 
 #[path="v12_holds_tests.rs"]
 mod v12_holds_tests;
+
+#[path="b002_recovery_tests.rs"]
+mod b002_recovery_tests;

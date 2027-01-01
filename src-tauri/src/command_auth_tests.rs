@@ -81,6 +81,7 @@ fn args(f: &Fixture) -> Value {
         "basis":"value","freight":0,"discount":0,"paid":0,"lines":[],"tier":"retail",
         "retail":100,"trade":100,"project":100,"role":"server","periodKey":"FAKE"});
     input.as_object_mut().unwrap().extend(json!({
+        "originalScope":"FAKE-OLD-SCOPE","command":"create_expense","note":"Invented review",
         "entry":{},"fromTs":100,"toTs":300,"from":100,"to":300,"asOf":300,"approve":true,
         "globalId":"FAKE:1","documentId":"FAKE:2","resolution":"apply","serial":"FAKE",
         "serverAddr":"127.0.0.1:0","deviceId":"FAKE","userName":"Giả","userRole":"director",

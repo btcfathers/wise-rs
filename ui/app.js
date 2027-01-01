@@ -14,11 +14,14 @@ const invoke = window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.inv
 const writeCommands=new Set(["save_warehouse", "retire_warehouse", "delete_warehouse", "save_group", "save_product", "retire_product", "delete_group", "delete_product", "add_unit", "save_supplier", "create_purchase", "replace_purchase", "resolve_sync_conflict", "mark_sync_refund_paid", "cancel_purchase", "save_customer", "set_product_prices", "close_period", "reopen_period", "approve_cancellation", "create_sale", "cancel_sale", "replace_sale", "confirm_cross_warehouse", "cancel_transfer", "create_transfer", "confirm_transfer_receipt", "create_return", "register_warranty_serial", "sell_warranty_serial", "create_customer_payment", "create_supplier_payment", "create_customer_opening_payment", "create_supplier_opening_payment", "cancel_customer_opening_payment", "cancel_supplier_opening_payment", "create_expense", "cancel_customer_payment", "cancel_supplier_payment", "cancel_expense", "create_stocktake", "import_legacy_csv", "post_loan"]);
 const intentStorage="wise-p0-write-intent";
 let activeWrite=null, draftRevision=0, sendingWrite=false, writeScope=null;
+const heldStorage="wise-held-write-intents";
+function heldWrites(){return JSON.parse(localStorage.getItem(heldStorage)||"[]");}
+function sameDraft(a,b){const stable=v=>Array.isArray(v)?v.map(stable):v&&typeof v==="object"?Object.fromEntries(Object.keys(v).sort().map(k=>[k,stable(v[k])])):v;return JSON.stringify(stable(a))===JSON.stringify(stable(b));}
 const scopeMessage="Giao dịch đang chờ thuộc hồ sơ, phiên đăng nhập, máy hoặc bộ dữ liệu khác. Không tự gửi lại; hãy kiểm tra giao dịch gốc.";
 function requireWriteScope(record){if(!writeScope || (record && record.scope!==writeScope))throw Error(scopeMessage);}
 function settledWrite(record){return ["complete","pending_approval","rejected"].includes(record?.state);}
 function applyReceipt(record,receipt){
-  record.result=receipt.result;record.code=receipt.voucher_code;record.requestId=receipt.request_id;record.error=receipt.error;
+  record.result=receipt.result;record.code=receipt.voucher_code?.includes(record.command)?`Giao dịch #${typeof receipt.result==="number"?receipt.result:record.id}`:receipt.voucher_code;record.requestId=receipt.request_id;record.error=receipt.error;
   const outcome=receipt.outcome || (receipt.error?"uncertain":"posted");
   record.state=outcome==="posted"?"complete":outcome==="uncertain"?"pending":outcome;
   if(["complete","pending_approval"].includes(record.state))delete record.args;
@@ -42,7 +45,8 @@ function renderWrite(record){
   document.querySelector("#write-recovery").hidden=!record;
   document.querySelector("#write-new").disabled=!settledWrite(record);
   document.querySelector("#write-edit").disabled=!record?.notFound;
-  document.querySelector("#write-retry").disabled=settledWrite(record);
+  document.querySelector("#write-retry").disabled=settledWrite(record) || record?.scope!==writeScope;
+  document.querySelector("#write-quarantine").hidden=!record || (record.scope===writeScope && settledWrite(record));
 }
 function staleWrite(token){return token && (token.epoch!==statusEpoch || token.revision!==draftRevision);}
 function onWrite(element,type,handler,keys){
@@ -69,6 +73,7 @@ async function sendWrite(command,args){
   if(sendingWrite)throw Error("Đang ghi; vui lòng chờ kết quả.");
   const pending=storedWrite();
   requireWriteScope(pending);
+  if(heldWrites().some(h=>h.isolated!==false && !h.reviewed && h.record.command===command && sameDraft(h.record.args,args)))throw Error("Giao dịch tương đương đang được giữ để đối soát. Không ghi lại trước khi kiểm tra kết quả gốc.");
   if(pending && !(pending.editable && pending.command===command)){renderWrite(pending);throw Error(receiptMessage(pending)+" Dùng Tra cứu / Thử lại hoặc Giao dịch mới.");}
   const record={id:pending?.id||newIntentId(),command,args,scope:writeScope,state:"pending"};
   // Storage errors abort before sending. Never send without a durable ID.
@@ -77,7 +82,7 @@ async function sendWrite(command,args){
   try{
     const result=await invoke(command,{...args,intentId:record.id,intentScope:record.scope});
     record.state="complete";record.result=result;
-    record.code=`${command} #${result??"đã xử lý"} · ${record.id}`;
+    record.code=`Giao dịch #${typeof result==="number"?result:record.id}`;
     if(activeWrite)activeWrite.saved=receiptMessage(record);
     // A failed lookup cannot turn an acknowledged save into a failed save.
     try{const receipt=await invoke("lookup_write_intent",{intentId:record.id,intentScope:record.scope});if(receipt?.voucher_code)applyReceipt(record,receipt);}catch{}
@@ -114,11 +119,61 @@ onWrite(document.querySelector("#write-retry"),"click",async()=>{
   try{
     requireWriteScope(record);
     const result=await invoke(record.command,{...record.args,intentId:record.id,intentScope:record.scope});
-    record.state="complete";record.result=result;record.code=`${record.command} #${result??"đã xử lý"} · ${record.id}`;
+    record.state="complete";record.result=result;record.code=`Giao dịch #${typeof result==="number"?result:record.id}`;
     try{const r=await invoke("lookup_write_intent",{intentId:record.id,intentScope:record.scope});if(r?.voucher_code)applyReceipt(record,r);}catch{}
     delete record.args;
     rememberWrite(record);renderWrite(record);
   }catch(error){showError(applyWriteError(record,error));}
+});
+// Isolation never changes an old record or sends its business command.
+onWrite(document.querySelector("#write-quarantine"),"click",async()=>{
+  const record=storedWrite();if(!record)return;
+  try{
+    if(!writeScope)throw Error("Hãy đăng nhập trước khi giữ giao dịch để đối soát.");
+    // Archive first. If either storage or IPC fails, the active pending remains.
+    const archive=heldWrites();
+    if(!archive.some(h=>h.record.id===record.id))archive.push({record,reviewed:false,isolated:false});
+    localStorage.setItem(heldStorage,JSON.stringify(archive));
+    await invoke("quarantine_write_intent",{intentId:record.id,originalScope:record.scope||"",command:record.command});
+    archive.find(h=>h.record.id===record.id).isolated=true;
+    localStorage.setItem(heldStorage,JSON.stringify(archive));
+    localStorage.removeItem(intentStorage);renderWrite(null);
+    document.querySelector("#held-write-recovery").hidden=false;
+    document.querySelector("#held-write-status").textContent="Đã giữ riêng giao dịch để đối soát. Không tự gửi lại. Bạn có thể làm các việc khác; giao dịch tương đương vẫn bị chặn.";
+    await refreshHeldWrites();
+  }catch(error){showError(error);}
+});
+let selectedHeld=null;
+async function refreshHeldWrites(){
+  const expected=writeScope;
+  const rows=await invoke("list_held_write_intents");
+  if(expected!==writeScope)return;
+  const archive=heldWrites();for(const row of rows||[])for(const h of archive)if(h.record.id===row.intent_id){h.reviewed=row.reviewed;h.isolated=true;}
+  localStorage.setItem(heldStorage,JSON.stringify(archive));
+  const panel=document.querySelector("#held-write-recovery");
+  panel.hidden=!rows?.length && !heldWrites().length;
+  document.querySelector("#held-write-list").innerHTML=(rows||[]).map(r=>`<li><button type="button" class="secondary" data-inspect-held="${esc(r.intent_id)}">Xem kết quả · ${esc(r.intent_id)}</button></li>`).join("");
+}
+document.addEventListener("click",async e=>{
+  const id=e.target?.dataset?.inspectHeld;if(!id || activeWrite)return;
+  const expected=writeScope;
+  try{
+    const r=await invoke("inspect_held_write_intent",{intentId:id});if(expected!==writeScope)return;selectedHeld=id;
+    const labels={not_posted:"Chưa ghi trên máy này; mã giao dịch cũ đã được giữ và không thể gửi lại",posted:"Đã ghi giao dịch gốc",pending_approval:"Đã gửi yêu cầu, đang chờ Giám đốc duyệt",uncertain:"Chưa đủ bằng chứng xác định kết quả. Tiếp tục giữ để đối soát",rejected:"Giao dịch gốc đã bị từ chối"};
+    document.querySelector("#held-write-status").textContent=(labels[r.outcome]||labels.uncertain)+(r.reviewed?" · Đã đối soát.":".");
+    document.querySelector("#held-write-review").hidden=!r.can_review;
+  }catch(error){showError(error);}
+});
+onWrite(document.querySelector("#held-write-review"),"submit",async e=>{
+  const expected=writeScope;
+  try{
+    await invoke("review_held_write_intent",{intentId:selectedHeld,note:document.querySelector("#held-write-note").value});
+    if(expected!==writeScope)return;
+    const archive=heldWrites();for(const h of archive)if(h.record.id===selectedHeld)h.reviewed=true;
+    localStorage.setItem(heldStorage,JSON.stringify(archive));
+    document.querySelector("#held-write-status").textContent="Đã ghi nhận đối soát. Giao dịch gốc và bằng chứng vẫn được giữ nguyên. Chỉ lập giao dịch mới khi có chủ đích.";
+    document.querySelector("#held-write-review").hidden=true;
+  }catch(error){showError(error);}
 });
 document.querySelector("#write-edit").addEventListener("click",()=>{
   const record=storedWrite();if(activeWrite || !record?.notFound)return;
@@ -804,6 +859,7 @@ function showAuth(s) {
   clearStatus();
   clearLoanView();
   writeScope=null;
+  selectedHeld=null;document.querySelector("#held-write-list").innerHTML="";document.querySelector("#held-write-status").textContent="";document.querySelector("#held-write-recovery").hidden=true;document.querySelector("#held-write-review").hidden=true;document.querySelector("#write-recovery").hidden=true;
   resetOverview();
   catalogApp.hidden=true;
   document.querySelector("#setup-card").hidden=false;
@@ -854,7 +910,8 @@ async function showRole(role) {
     if(activeMachineRole!==role)return;
     writeScope=s.write_scope||null;
     if(!s.actor){showAuth(s);return;}
-    const pending=storedWrite();if(pending && pending.scope!==writeScope){renderWrite(pending);document.querySelector("#write-result").textContent=scopeMessage;}
+    const pending=storedWrite();renderWrite(pending);if(pending && pending.scope!==writeScope)document.querySelector("#write-result").textContent="Có giao dịch từ lần làm việc trước. Hãy giữ riêng để đối soát; không tự gửi lại.";
+    await refreshHeldWrites();
     document.querySelector("#auth-panel").hidden=true;
     document.querySelector("#setup-card").hidden=true;
     confirmation.hidden=true;
@@ -890,6 +947,7 @@ document.querySelector("#auth-form").addEventListener("submit",async e=>{const s
 document.querySelector("#switch-user").addEventListener("click",async()=>{
   clearLoanView();
   writeScope=null;
+  selectedHeld=null;document.querySelector("#held-write-list").innerHTML="";document.querySelector("#held-write-status").textContent="";document.querySelector("#held-write-recovery").hidden=true;document.querySelector("#held-write-review").hidden=true;document.querySelector("#write-recovery").hidden=true;
   resetOverview();
   catalogApp.hidden=true;
   try{showAuth(await call("auth_status"));}catch(err){showAuth({setup_required:false});document.querySelector("#auth-status").textContent=`Lỗi: ${errorText(err)}`;}

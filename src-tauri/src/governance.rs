@@ -162,6 +162,7 @@ fn setup_required(db: &Connection) -> rusqlite::Result<bool> {
 
 pub fn auth_status(db: &Connection) -> rusqlite::Result<AuthStatus> {
     migrate(db)?;
+    if crate::write_intent::current_scope(db).is_ok(){crate::write_intent::register_current_scope(db)?;}
     let needs_login = session_locked(db)?;
     let setup_required = !needs_login && setup_required(db)?;
     let profile = actor_without_session(db).optional()?;
@@ -251,7 +252,9 @@ fn select_actor(db: &Connection, id: i64) -> rusqlite::Result<Actor> {
     db.execute("INSERT INTO current_user(user_id,app_user_id) VALUES(1,?1) ON CONFLICT(user_id) DO UPDATE SET app_user_id=excluded.app_user_id", [id])?;
     db.execute("UPDATE local_session SET needs_login=0,authenticated_user_id=?1 WHERE id=1", [id])?;
     if db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='write_context')",[],|r|r.get::<_,bool>(0))? { db.execute("UPDATE write_context SET session=lower(hex(randomblob(16))) WHERE id=1",[])?; }
-    current_actor(db)
+    let actor=current_actor(db)?;
+    if db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='write_scope_owners')",[],|r|r.get::<_,bool>(0))? {crate::write_intent::register_current_scope(db)?;}
+    Ok(actor)
 }
 
 pub fn set_current_user(db: &Connection, name: &str, role: &str, machine_id: &str, pin: Option<&str>) -> rusqlite::Result<Actor> {

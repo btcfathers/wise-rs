@@ -61,7 +61,7 @@ for(const bridge of ['none','global'])test(`${bridge} bridge failure keeps role 
   await tick();
   assert.equal(u.get('#role-confirmation').hidden,false);
   assert.equal(u.get('#auth-panel').hidden,false);
-  assert.match(u.get('#auth-status').textContent,bridge==='none'?/cầu nối.*WISE/:/Không thể đọc phiên đăng nhập/);
+  assert.match(u.get('#auth-status').textContent,bridge==='none'?/Không kết nối được.*WISE/:/Không thể đọc phiên đăng nhập/);
   assert.equal(u.get('#auth-submit').disabled,true);
   await u.get('#change-role').listeners.click();
   assert.equal(u.get('#role-picker').hidden,false);

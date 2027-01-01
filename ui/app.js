@@ -4,16 +4,21 @@ const catalogApp = document.querySelector("#catalog-app");
 const selectedRole = document.querySelector("#selected-role");
 const status = document.querySelector("#catalog-status");
 const roleNames = { server: "Máy chủ", client: "Máy trạm" };
-const invoke = window.__TAURI__?.core?.invoke;
+// Public Tauri 2 API; retain the internal bridge as a startup fallback.
+const invoke = window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.invoke;
 let warehouses = [], groups = [], products = [];
 let suppliers = [], purchaseDraft = [], customers = [], productPrices = [], saleDraft = [], editingSaleId = null, sales = [];
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
-const call = async (command, args = {}) => { if (!invoke) throw new Error("Quản lý danh mục cần chạy trong ứng dụng WISE."); return invoke(command, args); };
+const call = async (command, args = {}) => { if (!invoke) throw new Error("Không có cầu nối với ứng dụng WISE. Hãy mở lại WISE; bạn có thể chọn lại vai trò máy."); return invoke(command, args); };
 let authSetup=false, activeMachineRole=null;
 function showAuth(s) {
   catalogApp.hidden=true;
+  document.querySelector("#setup-card").hidden=false;
+  confirmation.hidden=false;
   document.querySelector("#auth-panel").hidden=false;
   authSetup=s.setup_required;
+  document.querySelector("#auth-heading").textContent=authSetup?"Tạo Giám đốc lần đầu":"Đăng nhập WISE";
+  document.querySelector("#auth-name-label").textContent=authSetup?"Tên Giám đốc":"Tên hồ sơ";
   document.querySelector("#auth-status").textContent=authSetup
     ? "Phải thiết lập Giám đốc và PIN lần đầu trước khi sử dụng WISE. Tạo hồ sơ và nhập PIN hai lần."
     : s.needs_login?"Phiên cũ đã kết thúc sau khôi phục. Hãy đăng nhập lại bằng hồ sơ và quyền hiện tại.":"Hãy đăng nhập hoặc chọn hồ sơ hiện tại.";
@@ -23,28 +28,46 @@ function showAuth(s) {
   document.querySelector("#auth-pin").autocomplete=authSetup?"new-password":"current-password";
   document.querySelector("#auth-role").disabled=authSetup;
   document.querySelector("#auth-role").value=authSetup?"director":"";
-  document.querySelector("#auth-submit").textContent=authSetup?"Thiết lập PIN và đăng nhập":"Đăng nhập";
+  document.querySelector("#auth-role-label").hidden=authSetup;
+  document.querySelector("#auth-director-role").hidden=!authSetup;
+  document.querySelector("#auth-submit").disabled=false;
+  document.querySelector("#auth-submit").textContent=authSetup?"Tạo Giám đốc và đặt PIN":"Đăng nhập";
   if(s.setup_profile){
     document.querySelector("#auth-name").value=s.setup_profile.name;
     document.querySelector("#auth-machine").value=s.setup_profile.machine_id;
   }
 }
+function showRolePicker() {
+  activeMachineRole=null;authSetup=false;
+  localStorage.removeItem("wise-role");
+  document.querySelector("#setup-card").hidden=false;
+  confirmation.hidden=true;catalogApp.hidden=true;picker.hidden=false;
+  document.querySelector("#auth-panel").hidden=true;
+  document.querySelector("#auth-pin").value="";
+  document.querySelector("#auth-pin-confirm").value="";
+}
 async function showRole(role) {
-  if (!roleNames[role]) return;
+  if (!roleNames[role]) {showRolePicker();return;}
   activeMachineRole=role;
-  picker.hidden=true; confirmation.hidden=true; catalogApp.hidden=true;
+  picker.hidden=true; confirmation.hidden=false; catalogApp.hidden=true;
+  document.querySelector("#auth-panel").hidden=true;
   selectedRole.textContent=`Vai trò đã chọn: ${roleNames[role]}.`;
   try {
     const s=await call("auth_status");
+    if(activeMachineRole!==role)return;
     if(!s.actor){showAuth(s);return;}
     document.querySelector("#auth-panel").hidden=true;
+    document.querySelector("#setup-card").hidden=true;
+    confirmation.hidden=true;
     document.querySelector("#actor-summary").textContent=`${s.actor.name} · ${s.actor.role==="director"?"Giám đốc":"Kế toán"} · ${s.actor.machine_id}`;
     catalogApp.hidden=false;
     const savedAddr=role==="client"?localStorage.getItem("wise-sync-addr"):null;if(savedAddr)document.querySelector("#sync-server-addr").value=savedAddr;
     await refresh();
   } catch(err) {
+    if(activeMachineRole!==role)return;
     showAuth({setup_required:false,needs_login:false});
     document.querySelector("#auth-status").textContent=`Không thể đọc phiên đăng nhập: ${err}`;
+    document.querySelector("#auth-submit").disabled=true;
   }
 }
 document.querySelector("#auth-form").addEventListener("submit",async e=>{
@@ -131,8 +154,8 @@ function parseMilli(text) {
   return Number(n);
 }
 document.querySelectorAll("[data-role]").forEach(button => button.addEventListener("click",()=>{localStorage.setItem("wise-role",button.dataset.role);showRole(button.dataset.role);}));
-document.querySelector("#change-role").addEventListener("click",()=>{localStorage.removeItem("wise-role");confirmation.hidden=true;catalogApp.hidden=true;picker.hidden=false;});
-document.querySelector("#role-back").addEventListener("click",()=>{localStorage.removeItem("wise-role");catalogApp.hidden=true;picker.hidden=false;});
+document.querySelector("#change-role").addEventListener("click",showRolePicker);
+document.querySelector("#role-back").addEventListener("click",showRolePicker);
 document.querySelector("#warehouse-form").addEventListener("submit",async e=>{e.preventDefault();try{const f=new FormData(e.currentTarget);await call("save_warehouse",{code:f.get("code"),name:f.get("name"),id:f.get("id")?Number(f.get("id")):null});e.currentTarget.reset();showMessage("Đã lưu kho.");await refresh();}catch(err){showError(err);}});
 document.querySelector("#group-form").addEventListener("submit",async e=>{e.preventDefault();try{const f=new FormData(e.currentTarget);await call("save_group",{name:f.get("name"),defaultWarehouseId:f.get("defaultWarehouse")?Number(f.get("defaultWarehouse")):null,id:f.get("id")?Number(f.get("id")):null});e.currentTarget.reset();showMessage("Đã lưu nhóm hàng.");await refresh();}catch(err){showError(err);}});
 document.querySelector("#product-form").addEventListener("submit",async e=>{e.preventDefault();try{const f=new FormData(e.currentTarget);await call("save_product",{id:f.get("id")?Number(f.get("id")):null,code:f.get("code"),name:f.get("name"),baseUnit:f.get("baseUnit"),specification:f.get("specification"),barcode:f.get("barcode")||null,groupId:f.get("group")?Number(f.get("group")):null,defaultWarehouseId:f.get("defaultWarehouse")?Number(f.get("defaultWarehouse")):null});e.currentTarget.reset();e.currentTarget.elements.baseUnit.disabled=false;showMessage("Đã lưu mặt hàng và đơn vị gốc.");await refresh();}catch(err){showError(err);}});

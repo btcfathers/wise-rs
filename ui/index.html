@@ -8,7 +8,7 @@
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
-    <main class="setup-card">
+    <main id="setup-card" class="setup-card">
       <p class="eyebrow">WAREHOUSE · INVENTORY · SALES · EXPENSES</p>
       <h1>Chào mừng đến với WISE</h1>
       <p class="intro">Chọn cách máy tính này sẽ tham gia hệ thống.</p>
@@ -31,19 +31,20 @@
         <p id="selected-role"></p>
         <button id="change-role" class="secondary" type="button">Chọn lại</button>
       </section>
-    </main>
-    <section id="auth-panel" class="setup-card" hidden aria-labelledby="auth-heading">
+    <section id="auth-panel" hidden aria-labelledby="auth-heading">
       <h2 id="auth-heading">Đăng nhập WISE</h2>
       <p id="auth-status" role="status" aria-live="polite"></p>
       <form id="auth-form">
-        <label>Tên hồ sơ <input id="auth-name" name="name" autocomplete="username" required /></label>
-        <label>Mã máy của hồ sơ <input id="auth-machine" name="machineId" required /></label>
-        <label>Quyền hồ sơ <select id="auth-role" name="role" required><option value="">Chọn quyền hồ sơ</option><option value="director">Giám đốc</option><option value="accountant">Kế toán</option></select></label>
-        <label>PIN Giám đốc <input id="auth-pin" name="pin" type="password" autocomplete="current-password" /></label>
+        <label><span id="auth-name-label">Tên hồ sơ</span><input id="auth-name" name="name" autocomplete="username" required /></label>
+        <label>Mã máy <input id="auth-machine" name="machineId" aria-describedby="auth-machine-hint" required /><small id="auth-machine-hint">Ví dụ: QUAY-01. Khi đăng nhập lại, dùng đúng mã máy đã tạo cùng hồ sơ.</small></label>
+        <p id="auth-director-role" hidden>Quyền: Giám đốc</p>
+        <label id="auth-role-label">Quyền hồ sơ <select id="auth-role" name="role" required><option value="">Chọn quyền hồ sơ</option><option value="director">Giám đốc</option><option value="accountant">Kế toán</option></select></label>
+        <label>PIN <input id="auth-pin" name="pin" type="password" autocomplete="current-password" /></label>
         <label id="auth-confirm-label" hidden>Nhập lại PIN <input id="auth-pin-confirm" name="pinConfirm" type="password" autocomplete="new-password" /></label>
         <button id="auth-submit">Đăng nhập</button>
       </form>
     </section>
+    </main>
     <main id="catalog-app" class="catalog-app" hidden>
       <header class="catalog-header"><div><p class="eyebrow">WISE · DANH MỤC</p><h1>Quản lý kho và mặt hàng</h1></div><button id="role-back" class="secondary" type="button">Đổi vai trò</button></header>
       <p id="actor-summary"></p><button id="switch-user" type="button">Đăng nhập / đổi hồ sơ</button>

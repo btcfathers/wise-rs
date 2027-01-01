@@ -18,7 +18,7 @@ function ui(syncStatus, syncError, onCommand) {
     },
     querySelectorAll() { return []; }, addEventListener() {},
   };
-  const context = vm.createContext({ document, localStorage: { getItem() { return null; }, setItem() {} },
+  const context = vm.createContext({ document, localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
     window: { __TAURI__: { core: { async invoke(command, args) {
       if (onCommand && ["resolve_sync_conflict", "mark_sync_refund_paid", "start_sync_server"].includes(command)) return onCommand(command, args);
       if (command === 'sync_now_command' && syncError) throw new Error(syncError);

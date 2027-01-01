@@ -40,6 +40,8 @@ test('correct first-run PIN is sent once, cleared, and opens the app only after 
   await form.listeners.submit({preventDefault(){},currentTarget:form});
   assert.equal(u.get('#auth-pin').value,'');assert.equal(u.get('#auth-pin-confirm').value,'');
   assert.equal(u.get('#catalog-app').hidden,false);
+  assert.equal(u.get('#auth-panel').hidden,true);
+  assert.equal(u.get('#setup-card').hidden,true);
   assert.equal(u.calls.filter(x=>x.c==='set_current_user').length,1);
 });
 

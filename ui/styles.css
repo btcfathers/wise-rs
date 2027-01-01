@@ -49,6 +49,16 @@ h2 { margin: 32px 0 14px; font-size: 17px; }
 .secondary { padding: 10px 14px; border: 1px solid #cbd5e0; border-radius: 8px; background: #fff; color: inherit; cursor: pointer; }
 [hidden] { display: none !important; }
 
+#auth-panel { margin-top: 20px; }
+#setup-card:has(#role-picker[hidden]) > h1, #setup-card:has(#role-picker[hidden]) > .intro { display: none; }
+#auth-panel h2 { margin-top: 0; font-size: 24px; }
+#auth-status { line-height: 1.6; }
+#auth-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
+#auth-form label { display: grid; gap: 8px; font-weight: 600; }
+#auth-form input, #auth-form select { width: 100%; min-width: 0; padding: 12px; border: 1px solid #cbd5e0; border-radius: 8px; font: inherit; background: #fff; color: inherit; }
+#auth-form small { color: #63758b; font-weight: 400; line-height: 1.5; }
+#auth-submit { padding: 14px; border: 0; border-radius: 8px; background: #1769aa; color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
+
 body:has(.catalog-app:not([hidden])) { display: block; padding: 24px clamp(16px, 4vw, 48px); }
 .catalog-app { max-width: 1280px; margin: 0 auto; }
 .catalog-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }

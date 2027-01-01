@@ -387,3 +387,21 @@ button.day-bar:hover, button.rank-item:hover { background:var(--canvas); filter:
 .file-picker {position:relative;min-width:0;}
 .file-picker button {height:44px;width:100%;}
 .file-picker:focus-within {outline:3px solid var(--teal);outline-offset:2px;border-radius:8px;}
+
+/* Account and machine note remain reachable while the navigation scrolls. */
+.sidebar {overflow:visible;}
+.sidebar > .brand {flex-shrink:0;}
+#module-nav {min-height:0;overflow-y:auto;flex-shrink:1;}
+.sidebar-footer {margin-top:auto;padding-top:12px;flex-shrink:0;min-width:0;}
+.sidebar-footer .sidebar-note {margin:8px 0 0;}
+.sidebar .account summary {display:flex;align-items:center;gap:10px;min-height:44px;color:var(--white);padding:10px 4px;list-style:none;}
+.sidebar .account summary::-webkit-details-marker {display:none;}
+.sidebar .account summary span {flex:1;min-width:0;max-width:100%;text-align:left;}
+.account summary svg {width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;color:var(--white);}
+.account summary .account-chevron {width:16px;height:16px;}
+.account[open] .account-chevron {transform:rotate(180deg);}
+.sidebar .account .topbar-actions {position:fixed;top:auto;right:auto;bottom:auto;color:var(--ink);overflow-y:auto;z-index:10;}
+@media (max-width:560px) {
+ .sidebar-footer {display:grid;grid-template-columns:minmax(0,1fr);gap:4px;padding-top:4px;}
+ .sidebar-footer .sidebar-note {display:block;margin:0;border-top:0;padding:0;}
+}

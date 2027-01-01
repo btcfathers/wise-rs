@@ -916,7 +916,7 @@ async function showRole(role) {
     document.querySelector("#setup-card").hidden=true;
     confirmation.hidden=true;
     const nameTag=document.querySelector("#account-name");
-    if(nameTag)nameTag.textContent=s.actor.name;
+    if(nameTag){nameTag.textContent=s.actor.name;nameTag.title=s.actor.name;}
     document.querySelector("#actor-summary").textContent=`${s.actor.name} · ${s.actor.role==="director"?"Giám đốc":"Kế toán"} · ${s.actor.machine_id}`;
     catalogApp.hidden=false;
     showModule("overview");
@@ -1482,6 +1482,19 @@ if(typeof HTMLInputElement!=="undefined"){
     if(["date","datetime-local"].includes(input.type))installDate(input);
   });
   const account=document.querySelector(".account");
+  const placeAccount=()=>{
+    if(!account?.open)return;
+    const menu=account.querySelector(".topbar-actions"),anchor=account.querySelector("summary").getBoundingClientRect();
+    const width=Math.min(330,window.innerWidth-16);
+    menu.style.width=width+"px";menu.style.maxHeight=(window.innerHeight-16)+"px";
+    const height=menu.getBoundingClientRect().height;
+    const left=anchor.right+8+width<=window.innerWidth-8?anchor.right+8:Math.max(8,Math.min(anchor.left,window.innerWidth-width-8));
+    menu.style.left=left+"px";menu.style.top=Math.max(8,Math.min(anchor.bottom-height,window.innerHeight-height-8))+"px";
+  };
+  account?.addEventListener("toggle",placeAccount);
+  window.addEventListener("resize",placeAccount);
+  document.querySelector(".sidebar")?.addEventListener("scroll",placeAccount);
+
   document.addEventListener("click",e=>{
     if(account && (!account.contains(e.target)||e.target.closest("button")))account.open=false;
   });

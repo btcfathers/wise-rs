@@ -46,7 +46,7 @@ test('module clicks show one screen, hide the previous screen and retain draft s
   assert.equal(u.get('#sale-line-form [name=quantity]').value,'1,25');assert.equal(u.calls.length,0);
 });
 
-test('authenticated entry defaults to overview with actor and sync status in the topbar',async()=>{
+test('authenticated entry defaults to overview with actor and sync status in sidebar account',async()=>{
   const u=fixture(async c=>c==='auth_status'?{actor:{name:'Kế toán giả',role:'accountant',machine_id:'FAKE-01'},setup_required:false}:c==='sync_status'?{role:'client',pending:2,conflicts:1}:[]);
   assert.ok(u.get('#topbar-sync'),'compact sync status exists');
   await u.get('[data-module="inventory"]').listeners.click();
@@ -55,7 +55,9 @@ test('authenticated entry defaults to overview with actor and sync status in the
   assert.match(u.get('#actor-summary').textContent,/Kế toán giả · Kế toán · FAKE-01/);
   assert.match(u.get('#topbar-sync').textContent,/2.*chờ.*1.*xung đột/);
   const topbar=nodes.find(n=>n.attrs.id==='app-topbar');assert.ok(topbar);
-  for(const id of ['screen-title','actor-summary','topbar-sync','switch-user','role-back'])assert.ok(all(topbar).some(n=>n.attrs.id===id),id);
+  assert.ok(all(topbar).some(n=>n.attrs.id==='screen-title'));
+  const sidebar=nodes.find(n=>(n.attrs.class||'').split(' ').includes('sidebar'));
+  for(const id of ['actor-summary','topbar-sync','switch-user','role-back'])assert.ok(all(sidebar).some(n=>n.attrs.id===id),id);
 });
 
 test('every catalog input/select/textarea has a real nonempty visible-text label',()=>{

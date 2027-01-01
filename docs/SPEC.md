@@ -737,16 +737,38 @@ business data, credentials or server addresses may ever be committed.
   path returns only outcome and request identity to the original profile or a
   director. Established scope ownership includes device identity. Unowned
   pre-upgrade scopes are director-only; another profile receives no payload.
+- Ordinary isolation accepts only an existing backend receipt with its exact
+  ID, command and scope, a recorded same-device/same-dataset scope owner, and
+  authority as that original profile or a director. The backend validates the
+  write-command allowlist and the complete binding even on repeated isolation.
+  Unknown scopes, missing IDs and another profile's receipt are denied before
+  writing a hold or audit. Normal receipt/replay authority is unchanged.
 - Isolation permanently tombstones the original ID. Until director review,
-  equivalent receipt content is held; absent a receipt, the command is held
-  conservatively. Other commands, and different content where a receipt digest
-  is known, use the current scope. Existing receipts and outbox remain intact.
+  equivalent receipt content is held. No NULL-content hold can block an entire
+  command. Different content and other commands remain available to authorized
+  users. Previously stored NULL holds remain immutable ID tombstones; the
+  original local archive continues to protect its equivalent draft.
+- A separate director-only legacy recovery requires an explicit attestation note
+  after checking the preserved original local archive. Where a receipt exists,
+  its backend ID/scope/command binding and content remain authoritative. Without
+  a receipt, recovery accepts the original command arguments, validates the
+  supported command/argument shape, and records only a canonical content digest,
+  director identity, note and atomic audit. It never creates a receipt, posts a
+  document, discards uncertain money or changes the original binding. A separate
+  immutable recovery record can narrow an older NULL hold without editing it.
+  Browser storage is archived before either route; failure preserves the active
+  pending record. Legacy recovery is explicit and never an automatic fallback.
 - Under the serialized write boundary, no receipt plus a recorded same-device
-  original scope after tombstoning proves no posting survived here. A director
-  may explicitly review that absence or an existing definite receipt, with a
-  required note and atomic audit. A later new transaction must be deliberate;
-  the old ID can never be rebound or reposted. Unknown scopes without a receipt
-  stay uncertain. Review never invents an acknowledgement or changes history.
+  original scope after tombstoning proves no posting survived here. Unknown
+  scopes without a receipt stay uncertain. A director may review definite
+  outcomes with a required note. An uncertain legacy outcome additionally needs
+  the original-archive attestation and explicit acknowledgement that the outcome
+  remains unknown. Review releases only the equivalent-content guard, preserves
+  all money/history and evidence, and audits that uncertainty; it never invents
+  an acknowledgement. The original ID stays unusable forever across commands,
+  including after review, reauthentication or restore. A subsequent new
+  transaction must always be deliberate.
+
 
 
 ## 9. Non-goals for v1

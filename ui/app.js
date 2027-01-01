@@ -13,7 +13,7 @@ const invoke = window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.inv
 // One active event owns post-save cleanup. Uncertain outcomes survive reload.
 const writeCommands=new Set(["save_warehouse", "retire_warehouse", "delete_warehouse", "save_group", "save_product", "retire_product", "delete_group", "delete_product", "add_unit", "save_supplier", "create_purchase", "replace_purchase", "resolve_sync_conflict", "mark_sync_refund_paid", "cancel_purchase", "save_customer", "set_product_prices", "close_period", "reopen_period", "approve_cancellation", "create_sale", "cancel_sale", "replace_sale", "confirm_cross_warehouse", "cancel_transfer", "create_transfer", "confirm_transfer_receipt", "create_return", "register_warranty_serial", "sell_warranty_serial", "create_customer_payment", "create_supplier_payment", "create_customer_opening_payment", "create_supplier_opening_payment", "cancel_customer_opening_payment", "cancel_supplier_opening_payment", "create_expense", "cancel_customer_payment", "cancel_supplier_payment", "cancel_expense", "create_stocktake", "import_legacy_csv", "post_loan"]);
 const intentStorage="wise-p0-write-intent";
-let activeWrite=null, draftRevision=0, sendingWrite=false, writeScope=null;
+let activeWrite=null, draftRevision=0, sendingWrite=false, writeScope=null, recoveryDirector=false;
 const heldStorage="wise-held-write-intents";
 function heldWrites(){return JSON.parse(localStorage.getItem(heldStorage)||"[]");}
 function sameDraft(a,b){const stable=v=>Array.isArray(v)?v.map(stable):v&&typeof v==="object"?Object.fromEntries(Object.keys(v).sort().map(k=>[k,stable(v[k])])):v;return JSON.stringify(stable(a))===JSON.stringify(stable(b));}
@@ -40,6 +40,7 @@ function storedWrite(){const raw=localStorage.getItem(intentStorage);return raw?
 function rememberWrite(record){localStorage.setItem(intentStorage,JSON.stringify(record));}
 function receiptMessage(record){if(record.state==="pending_approval")return `Đã gửi yêu cầu · Chờ Giám đốc duyệt; chưa hủy phiếu/chưa đổi sổ. Yêu cầu #${record.requestId}`;if(record.state==="rejected")return `Đã từ chối · ${record.error}`;return record.state==="complete"?`Đã ghi · ${record.code||record.id}`:`Chưa xác định kết quả · ${record.id}. Tra cứu trước khi thử lại.`;}
 function renderWrite(record){
+  document.querySelector("#write-legacy-recovery").hidden=!record || !recoveryDirector;
   const el=document.querySelector("#write-result");
   el.textContent=record?receiptMessage(record):"";
   document.querySelector("#write-recovery").hidden=!record;
@@ -126,24 +127,40 @@ onWrite(document.querySelector("#write-retry"),"click",async()=>{
   }catch(error){showError(applyWriteError(record,error));}
 });
 // Isolation never changes an old record or sends its business command.
+async function isolateWrite(record,legacyNote=null){
+  if(!writeScope)throw Error("Hãy đăng nhập trước khi giữ giao dịch để đối soát.");
+  const expected=writeScope;
+  // Archive first. Failed authorization or storage never releases the active slot.
+  const archive=heldWrites();
+  if(!archive.some(h=>h.record.id===record.id))archive.push({record,reviewed:false,isolated:false});
+  localStorage.setItem(heldStorage,JSON.stringify(archive));
+  const binding={intentId:record.id,originalScope:record.scope||"",command:record.command};
+  if(legacyNote===null)await invoke("quarantine_write_intent",binding);
+  else await invoke("recover_legacy_write_intent",{...binding,args:record.args||{},note:legacyNote});
+  archive.find(h=>h.record.id===record.id).isolated=true;
+  localStorage.setItem(heldStorage,JSON.stringify(archive));
+  if(expected!==writeScope)return;
+  if(storedWrite()?.id===record.id)localStorage.removeItem(intentStorage);
+  renderWrite(storedWrite());
+  document.querySelector("#write-legacy-note").value="";
+  document.querySelector("#held-write-recovery").hidden=false;
+  document.querySelector("#held-write-status").textContent="Đã giữ riêng giao dịch để đối soát. Không tự gửi lại. Bạn có thể làm các việc khác; giao dịch tương đương vẫn bị chặn.";
+  await refreshHeldWrites();
+}
 onWrite(document.querySelector("#write-quarantine"),"click",async()=>{
   const record=storedWrite();if(!record)return;
+  try{await isolateWrite(record);}catch(error){showError(error);}
+});
+onWrite(document.querySelector("#write-legacy-recovery"),"submit",async()=>{
+  const record=storedWrite();if(!record)return;
   try{
-    if(!writeScope)throw Error("Hãy đăng nhập trước khi giữ giao dịch để đối soát.");
-    // Archive first. If either storage or IPC fails, the active pending remains.
-    const archive=heldWrites();
-    if(!archive.some(h=>h.record.id===record.id))archive.push({record,reviewed:false,isolated:false});
-    localStorage.setItem(heldStorage,JSON.stringify(archive));
-    await invoke("quarantine_write_intent",{intentId:record.id,originalScope:record.scope||"",command:record.command});
-    archive.find(h=>h.record.id===record.id).isolated=true;
-    localStorage.setItem(heldStorage,JSON.stringify(archive));
-    localStorage.removeItem(intentStorage);renderWrite(null);
-    document.querySelector("#held-write-recovery").hidden=false;
-    document.querySelector("#held-write-status").textContent="Đã giữ riêng giao dịch để đối soát. Không tự gửi lại. Bạn có thể làm các việc khác; giao dịch tương đương vẫn bị chặn.";
-    await refreshHeldWrites();
+    if(!recoveryDirector)throw Error("Chỉ Giám đốc được khôi phục bản chờ cũ.");
+    const note=document.querySelector("#write-legacy-note").value.trim();
+    if(!note)throw Error("Hãy ghi chú việc kiểm tra bằng chứng gốc trước khi khôi phục.");
+    await isolateWrite(record,note);
   }catch(error){showError(error);}
 });
-let selectedHeld=null;
+let selectedHeld=null,selectedHeldUncertain=false;
 async function refreshHeldWrites(){
   const expected=writeScope;
   const rows=await invoke("list_held_write_intents");
@@ -158,7 +175,9 @@ document.addEventListener("click",async e=>{
   const id=e.target?.dataset?.inspectHeld;if(!id || activeWrite)return;
   const expected=writeScope;
   try{
-    const r=await invoke("inspect_held_write_intent",{intentId:id});if(expected!==writeScope)return;selectedHeld=id;
+    const r=await invoke("inspect_held_write_intent",{intentId:id});if(expected!==writeScope)return;selectedHeld=id;selectedHeldUncertain=r.outcome==="uncertain";
+    document.querySelector("#held-write-uncertainty-label").hidden=!selectedHeldUncertain;
+    document.querySelector("#held-write-uncertainty").checked=false;
     const labels={not_posted:"Chưa ghi trên máy này; mã giao dịch cũ đã được giữ và không thể gửi lại",posted:"Đã ghi giao dịch gốc",pending_approval:"Đã gửi yêu cầu, đang chờ Giám đốc duyệt",uncertain:"Chưa đủ bằng chứng xác định kết quả. Tiếp tục giữ để đối soát",rejected:"Giao dịch gốc đã bị từ chối"};
     document.querySelector("#held-write-status").textContent=(labels[r.outcome]||labels.uncertain)+(r.reviewed?" · Đã đối soát.":".");
     document.querySelector("#held-write-review").hidden=!r.can_review;
@@ -167,11 +186,13 @@ document.addEventListener("click",async e=>{
 onWrite(document.querySelector("#held-write-review"),"submit",async e=>{
   const expected=writeScope;
   try{
-    await invoke("review_held_write_intent",{intentId:selectedHeld,note:document.querySelector("#held-write-note").value});
+    const acknowledgeUncertainty=selectedHeldUncertain && document.querySelector("#held-write-uncertainty").checked;
+    if(selectedHeldUncertain && !acknowledgeUncertainty)throw Error("Hãy xác nhận kết quả vẫn chưa xác định trước khi kết thúc việc giữ giao dịch tương đương.");
+    await invoke("review_held_write_intent",{intentId:selectedHeld,note:document.querySelector("#held-write-note").value,acknowledgeUncertainty});
     if(expected!==writeScope)return;
     const archive=heldWrites();for(const h of archive)if(h.record.id===selectedHeld)h.reviewed=true;
     localStorage.setItem(heldStorage,JSON.stringify(archive));
-    document.querySelector("#held-write-status").textContent="Đã ghi nhận đối soát. Giao dịch gốc và bằng chứng vẫn được giữ nguyên. Chỉ lập giao dịch mới khi có chủ đích.";
+    document.querySelector("#held-write-status").textContent=(selectedHeldUncertain?"Kết quả vẫn chưa xác định. ":"")+"Đã ghi nhận đối soát. Giao dịch gốc và bằng chứng vẫn được giữ nguyên. Chỉ lập giao dịch mới khi có chủ đích.";
     document.querySelector("#held-write-review").hidden=true;
   }catch(error){showError(error);}
 });
@@ -858,8 +879,8 @@ let authSetup=false, activeMachineRole=null;
 function showAuth(s) {
   clearStatus();
   clearLoanView();
-  writeScope=null;
-  selectedHeld=null;document.querySelector("#held-write-list").innerHTML="";document.querySelector("#held-write-status").textContent="";document.querySelector("#held-write-recovery").hidden=true;document.querySelector("#held-write-review").hidden=true;document.querySelector("#write-recovery").hidden=true;
+  writeScope=null;recoveryDirector=false;
+  selectedHeld=null;selectedHeldUncertain=false;document.querySelector("#write-legacy-recovery").hidden=true;document.querySelector("#write-legacy-note").value="";document.querySelector("#held-write-uncertainty").checked=false;document.querySelector("#held-write-list").innerHTML="";document.querySelector("#held-write-status").textContent="";document.querySelector("#held-write-recovery").hidden=true;document.querySelector("#held-write-review").hidden=true;document.querySelector("#write-recovery").hidden=true;
   resetOverview();
   catalogApp.hidden=true;
   document.querySelector("#setup-card").hidden=false;
@@ -908,7 +929,7 @@ async function showRole(role) {
   try {
     const s=await call("auth_status");
     if(activeMachineRole!==role)return;
-    writeScope=s.write_scope||null;
+    writeScope=s.write_scope||null;recoveryDirector=s.actor?.role==="director";
     if(!s.actor){showAuth(s);return;}
     const pending=storedWrite();renderWrite(pending);if(pending && pending.scope!==writeScope)document.querySelector("#write-result").textContent="Có giao dịch từ lần làm việc trước. Hãy giữ riêng để đối soát; không tự gửi lại.";
     await refreshHeldWrites();
@@ -930,7 +951,7 @@ async function showRole(role) {
   }
 }
 document.querySelector("#auth-form").addEventListener("submit",async e=>{const submittedForm=e.currentTarget;
-  e.preventDefault();catalogApp.hidden=true;writeScope=null;
+  e.preventDefault();catalogApp.hidden=true;writeScope=null;recoveryDirector=false;
   const f=new FormData(submittedForm),pin=f.get("pin")||"";
   try {
     if(authSetup&&(!pin||pin!==f.get("pinConfirm")))throw new Error("Nhập PIN hai lần phải khớp nhau và không được để trống.");
@@ -946,8 +967,8 @@ document.querySelector("#auth-form").addEventListener("submit",async e=>{const s
 });
 document.querySelector("#switch-user").addEventListener("click",async()=>{
   clearLoanView();
-  writeScope=null;
-  selectedHeld=null;document.querySelector("#held-write-list").innerHTML="";document.querySelector("#held-write-status").textContent="";document.querySelector("#held-write-recovery").hidden=true;document.querySelector("#held-write-review").hidden=true;document.querySelector("#write-recovery").hidden=true;
+  writeScope=null;recoveryDirector=false;
+  selectedHeld=null;selectedHeldUncertain=false;document.querySelector("#write-legacy-recovery").hidden=true;document.querySelector("#write-legacy-note").value="";document.querySelector("#held-write-uncertainty").checked=false;document.querySelector("#held-write-list").innerHTML="";document.querySelector("#held-write-status").textContent="";document.querySelector("#held-write-recovery").hidden=true;document.querySelector("#held-write-review").hidden=true;document.querySelector("#write-recovery").hidden=true;
   resetOverview();
   catalogApp.hidden=true;
   try{showAuth(await call("auth_status"));}catch(err){showAuth({setup_required:false});document.querySelector("#auth-status").textContent=`Lỗi: ${errorText(err)}`;}
@@ -989,7 +1010,8 @@ function userMessage(value) {
     term=>terms[term.toLowerCase().replaceAll("-","_")]);
 }
 const auditLabels={
-  quarantine_write_intent:"Giữ riêng giao dịch để đối soát",review_write_intent:"Xác nhận đối soát giao dịch",write_intent:"Giao dịch đang chờ",
+  recover_legacy_write_intent:"Khôi phục bản chờ cũ để đối soát",quarantine_write_intent:"Giữ riêng giao dịch để đối soát",review_write_intent:"Xác nhận đối soát giao dịch",write_intent:"Giao dịch đang chờ",
+  posted:"Đã ghi",pending_approval:"Chờ Giám đốc duyệt",uncertain:"Chưa xác định",not_posted:"Chưa ghi trên máy này",rejected:"Đã từ chối",
   director:"Giám đốc",accountant:"Kế toán",create:"Tạo mới",create_sale:"Ghi phiếu bán",cancel:"Hủy",replace:"Thay thế",
   request_cancellation:"Yêu cầu hủy / thay thế",approve_cancellation:"Duyệt hủy / thay thế",reject_cancellation:"Từ chối hủy / thay thế",
   close_period:"Khóa kỳ",reopen_period:"Mở lại kỳ",setup_director_pin:"Đặt PIN Giám đốc",change_director_pin:"Đổi PIN Giám đốc",
@@ -1006,7 +1028,8 @@ const auditLabels={
 const auditDetailLabels={request_id:"Mã yêu cầu",action:"Thao tác",direct:"Giám đốc thực hiện trực tiếp",from_ts:"Từ thời điểm",
   to_ts:"Đến trước thời điểm",lines:"Số dòng",resolution:"Phương án",applied:"Số tiền ghi sổ",excess:"Số tiền thừa",
   reason:"Lý do",reference:"Số chứng từ",reverses:"Đảo chứng từ",at:"Thời điểm ghi sổ",effective:"Mốc áp dụng",
-  base:"Lãi suất năm (%)",extra:"Lãi phạt cộng thêm (%)",total:"Tổng tiền"};
+  base:"Lãi suất năm (%)",extra:"Lãi phạt cộng thêm (%)",total:"Tổng tiền",
+  original_archive_attested:"Đã kiểm tra bằng chứng gốc",outcome:"Kết quả đối soát",acknowledge_uncertainty:"Đã xác nhận kết quả chưa xác định"};
 function auditDetail(raw) {
   let detail;
   try {detail=JSON.parse(raw);}catch{return userMessage(raw);}
@@ -1017,7 +1040,7 @@ function auditDetail(raw) {
       :["from_ts","to_ts","at","effective"].includes(key)&&Number.isSafeInteger(value)?(value?invoiceDate(value):"Chưa có")
       :["base","extra"].includes(key)&&Number.isSafeInteger(value)?(value/100).toLocaleString("vi-VN")
       :key==="reference"?String(value)
-      :["action","resolution","reason"].includes(key)?(Object.hasOwn(auditLabels,value)?auditLabels[value]:userMessage(value))
+      :["action","resolution","reason","outcome"].includes(key)?(Object.hasOwn(auditLabels,value)?auditLabels[value]:userMessage(value))
       :userMessage(value);
     return `${label}: ${text}`;
   }).join(" · ");

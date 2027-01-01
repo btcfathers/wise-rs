@@ -86,6 +86,10 @@ fn quarantine_write_intent(db:tauri::State<'_,Database>,intent_id:String,origina
     let c=db.0.lock().map_err(|e|e.to_string())?;write_intent::quarantine(&c,&intent_id,&original_scope,&command).map_err(|e|e.to_string())
 }
 #[tauri::command]
+fn recover_legacy_write_intent(db:tauri::State<'_,Database>,intent_id:String,original_scope:String,command:String,args:serde_json::Value,note:String)->Result<bool,String>{
+    let c=db.0.lock().map_err(|e|e.to_string())?;write_intent::recover_legacy(&c,&intent_id,&original_scope,&command,&args,&note).map_err(|e|e.to_string())
+}
+#[tauri::command]
 fn inspect_held_write_intent(db:tauri::State<'_,Database>,intent_id:String)->Result<write_intent::RecoveryStatus,String>{
     let c=db.0.lock().map_err(|e|e.to_string())?;write_intent::inspect_held(&c,&intent_id).map_err(|e|e.to_string())
 }
@@ -94,8 +98,8 @@ fn list_held_write_intents(db:tauri::State<'_,Database>)->Result<Vec<write_inten
     let c=db.0.lock().map_err(|e|e.to_string())?;write_intent::held_list(&c).map_err(|e|e.to_string())
 }
 #[tauri::command]
-fn review_held_write_intent(db:tauri::State<'_,Database>,intent_id:String,note:String)->Result<(),String>{
-    let c=db.0.lock().map_err(|e|e.to_string())?;write_intent::review_held(&c,&intent_id,&note).map_err(|e|e.to_string())
+fn review_held_write_intent(db:tauri::State<'_,Database>,intent_id:String,note:String,acknowledge_uncertainty:Option<bool>)->Result<(),String>{
+    let c=db.0.lock().map_err(|e|e.to_string())?;write_intent::review_held(&c,&intent_id,&note,acknowledge_uncertainty.unwrap_or(false)).map_err(|e|e.to_string())
 }
 
 #[tauri::command] fn configure_backup(db: tauri::State<'_,Database>, directory:String, interval_seconds:Option<i64>, retention_count:Option<i64>)->Result<backup::BackupSettings,String>{with_director_db(&db,|c|backup::configure(c,&directory,interval_seconds.unwrap_or(backup::DEFAULT_INTERVAL_SECONDS),retention_count.unwrap_or(backup::DEFAULT_RETENTION_COUNT)))}
@@ -246,7 +250,7 @@ fn post_loan(db: tauri::State<'_, Database>, entry:loans::Entry, intent_id:Strin
 
 // Use the same command registry for the desktop and IPC authorization regressions.
 fn command_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static {
-    tauri::generate_handler![quarantine_write_intent,inspect_held_write_intent,list_held_write_intents,review_held_write_intent,lookup_write_intent,loan_report,post_loan,list_warehouses,save_warehouse,retire_warehouse,delete_warehouse,list_groups,save_group,delete_group,list_products,save_product,retire_product,delete_product,list_units,add_unit,search_products,resolve_product_warehouse,list_suppliers,save_supplier,list_purchases,create_purchase,cancel_purchase,replace_purchase,list_sync_conflicts,supplier_refund_receivable,resolve_sync_conflict,mark_sync_refund_paid,list_customers,save_customer,list_prices,set_product_prices,set_current_user,set_director_pin,current_user,auth_status,close_period,reopen_period,period_status,list_audit_log,list_cancellation_requests,approve_cancellation,list_sales,create_sale,cancel_sale,replace_sale,sync_status,negative_stock_list,confirm_cross_warehouse,sync_now_command,start_sync_server,create_pairing_code,pair_device,store_sync_pairing,revoke_sync_device,list_transfers,confirm_transfer_receipt,cancel_transfer,lookup_warranty_serial,create_transfer,create_return,register_warranty_serial,sell_warranty_serial,create_customer_payment,create_supplier_payment,list_customer_opening_debts,list_supplier_opening_debts,create_customer_opening_payment,create_supplier_opening_payment,cancel_customer_opening_payment,cancel_supplier_opening_payment,create_expense,cancel_customer_payment,cancel_supplier_payment,cancel_expense,profit_for_period,customer_ageing,customer_refund_payable,supplier_ageing,total_warehouse_report,revenue_by_product_report,revenue_by_industry_report,profit_report,stock_movement_report,customer_ageing_report,supplier_ageing_report,create_stocktake,import_legacy_csv,configure_backup,backup_now,restore_backup,backup_status,check_update_manifest]
+    tauri::generate_handler![recover_legacy_write_intent,quarantine_write_intent,inspect_held_write_intent,list_held_write_intents,review_held_write_intent,lookup_write_intent,loan_report,post_loan,list_warehouses,save_warehouse,retire_warehouse,delete_warehouse,list_groups,save_group,delete_group,list_products,save_product,retire_product,delete_product,list_units,add_unit,search_products,resolve_product_warehouse,list_suppliers,save_supplier,list_purchases,create_purchase,cancel_purchase,replace_purchase,list_sync_conflicts,supplier_refund_receivable,resolve_sync_conflict,mark_sync_refund_paid,list_customers,save_customer,list_prices,set_product_prices,set_current_user,set_director_pin,current_user,auth_status,close_period,reopen_period,period_status,list_audit_log,list_cancellation_requests,approve_cancellation,list_sales,create_sale,cancel_sale,replace_sale,sync_status,negative_stock_list,confirm_cross_warehouse,sync_now_command,start_sync_server,create_pairing_code,pair_device,store_sync_pairing,revoke_sync_device,list_transfers,confirm_transfer_receipt,cancel_transfer,lookup_warranty_serial,create_transfer,create_return,register_warranty_serial,sell_warranty_serial,create_customer_payment,create_supplier_payment,list_customer_opening_debts,list_supplier_opening_debts,create_customer_opening_payment,create_supplier_opening_payment,cancel_customer_opening_payment,cancel_supplier_opening_payment,create_expense,cancel_customer_payment,cancel_supplier_payment,cancel_expense,profit_for_period,customer_ageing,customer_refund_payable,supplier_ageing,total_warehouse_report,revenue_by_product_report,revenue_by_industry_report,profit_report,stock_movement_report,customer_ageing_report,supplier_ageing_report,create_stocktake,import_legacy_csv,configure_backup,backup_now,restore_backup,backup_status,check_update_manifest]
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

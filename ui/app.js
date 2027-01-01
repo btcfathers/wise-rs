@@ -4,12 +4,25 @@ const catalogApp = document.querySelector("#catalog-app");
 const selectedRole = document.querySelector("#selected-role");
 const status = document.querySelector("#catalog-status");
 const roleNames = { server: "Máy chủ", client: "Máy trạm" };
+// Navigation invalidates banner errors, including delayed IPC rejections.
+let statusEpoch = 0;
+const errorEpochs = new WeakMap();
 // Public Tauri 2 API; retain the internal bridge as a startup fallback.
 const invoke = window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.invoke;
 let warehouses = [], groups = [], products = [];
 let suppliers = [], purchaseDraft = [], customers = [], productPrices = [], saleDraft = [], editingSaleId = null, sales = [];
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
-const call = async (command, args = {}) => { if (!invoke) throw new Error("Không có cầu nối với ứng dụng WISE. Hãy mở lại WISE; bạn có thể chọn lại vai trò máy."); return invoke(command, args); };
+const call = async (command, args = {}) => {
+  const epoch = statusEpoch;
+  try {
+    if (!invoke) throw new Error("Không có cầu nối với ứng dụng WISE. Hãy mở lại WISE; bạn có thể chọn lại vai trò máy.");
+    return await invoke(command, args);
+  } catch (error) {
+    const failure = new Error(errorText(error));
+    errorEpochs.set(failure, epoch);
+    throw failure;
+  }
+};
 // Use the same read-only reports as the Reports module. Vietnam has a fixed UTC+7 offset.
 let overviewRequest = 0;
 const dashboard = document.querySelector("#overview-data");
@@ -234,7 +247,7 @@ loanForm.addEventListener("submit",async event=>{
     loanResult.textContent="Đã ghi "+loanKinds[entry.kind]+" #"+id+" · "+entry.reference;
     loanForm.reset();
     await readLoans("debt");
-  }catch(err){if(generation===loanGeneration)loanResult.textContent="Chưa ghi được. "+err;}
+  }catch(err){if(generation===loanGeneration)loanResult.textContent="Chưa ghi được. "+errorText(err);}
   finally{postingLoan=button.disabled=false;}
 });
 
@@ -645,6 +658,7 @@ const moduleButtons = [...document.querySelectorAll("[data-module]")];
 function showModule(module) {
   const button=moduleButtons.find(b=>b.dataset.module===module);
   if(!button)return;
+  clearStatus();
   document.querySelectorAll("[data-module-screen]").forEach(screen=>{screen.hidden=screen.dataset.moduleScreen!==module;});
   moduleButtons.forEach(b=>b.setAttribute("aria-current",b===button?"page":"false"));
   document.querySelector("#screen-title").textContent=button.textContent;
@@ -660,6 +674,7 @@ function showStoreName(){document.querySelector("#sidebar-store").textContent=lo
 showStoreName();
 let authSetup=false, activeMachineRole=null;
 function showAuth(s) {
+  clearStatus();
   clearLoanView();
   resetOverview();
   catalogApp.hidden=true;
@@ -688,6 +703,7 @@ function showAuth(s) {
   }
 }
 function showRolePicker() {
+  clearStatus();
   clearLoanView();
   resetOverview();
   activeMachineRole=null;authSetup=false;
@@ -720,7 +736,7 @@ async function showRole(role) {
   } catch(err) {
     if(activeMachineRole!==role)return;
     showAuth({setup_required:false,needs_login:false});
-    document.querySelector("#auth-status").textContent=`Không thể đọc phiên đăng nhập: ${err}`;
+    document.querySelector("#auth-status").textContent=`Không thể đọc phiên đăng nhập: ${errorText(err)}`;
     document.querySelector("#auth-submit").disabled=true;
   }
 }
@@ -733,7 +749,7 @@ document.querySelector("#auth-form").addEventListener("submit",async e=>{
     await showRole(activeMachineRole);
   } catch(err) {
     document.querySelector("#auth-panel").hidden=false;
-    document.querySelector("#auth-status").textContent=`Lỗi: ${err}`;
+    document.querySelector("#auth-status").textContent=`Lỗi: ${errorText(err)}`;
   } finally {
     document.querySelector("#auth-pin").value="";
     document.querySelector("#auth-pin-confirm").value="";
@@ -743,7 +759,7 @@ document.querySelector("#switch-user").addEventListener("click",async()=>{
   clearLoanView();
   resetOverview();
   catalogApp.hidden=true;
-  try{showAuth(await call("auth_status"));}catch(err){showAuth({setup_required:false});document.querySelector("#auth-status").textContent=`Lỗi: ${err}`;}
+  try{showAuth(await call("auth_status"));}catch(err){showAuth({setup_required:false});document.querySelector("#auth-status").textContent=`Lỗi: ${errorText(err)}`;}
 });
 async function refreshSync(role=localStorage.getItem("wise-role")) {
   let s;
@@ -765,7 +781,20 @@ async function refreshSync(role=localStorage.getItem("wise-role")) {
   document.querySelector("#negative-stock-summary").textContent=rows.length?`Có ${rows.length} mặt hàng/kho tồn âm cần đối soát.`:"Không có mặt hàng/kho tồn âm đã đồng bộ.";
   document.querySelector("#negative-stock-list").innerHTML=rows.map(x=>`<article>${esc(x.product_code)} · ${esc(x.product_name)} · kho ${esc(x.warehouse_code)} · ${(x.quantity_milli/1000).toLocaleString("vi-VN")} đơn vị gốc · <span class="money">Giá trị tồn: ${x.value==null?"chưa có giá trị xác minh":money(x.value)}</span> · tạm tính theo bình quân gần nhất</article>`).join("");
 }
-function showError(error) { status.textContent = `Lỗi: ${error}`; status.className = "error"; }
+function errorText(error) {
+  return String(error?.message ?? error ?? "Chưa thực hiện được thao tác.")
+    .trim().replace(/^(?:(?:Lỗi|Error)\s*:\s*)+/i, "").trim();
+}
+function clearStatus() {
+  statusEpoch++;
+  status.textContent = "";
+  status.className = "";
+}
+function showError(error, epoch = errorEpochs.get(error) ?? statusEpoch) {
+  if (epoch !== statusEpoch) return;
+  status.textContent = `Lỗi: ${errorText(error)}`;
+  status.className = "error";
+}
 function showMessage(message) { status.textContent = message; status.className = "success"; }
 function warehouseOptions(select, emptyLabel, selected = "") {
   const current = warehouses.find(w => String(w.id) === String(selected));
@@ -896,11 +925,56 @@ document.querySelector("#period-refresh").addEventListener("click",async()=>{try
   const label=s.source==="server_cache"?`Máy chủ quản lý khóa kỳ · bản sao trên máy trạm · cập nhật ${s.snapshot_at?invoiceDate(s.snapshot_at):"chưa có snapshot hoàn chỉnh"}. Máy trạm không được đóng/mở kỳ.`:"Trạng thái khóa kỳ tại máy chủ / máy độc lập.";
   document.querySelector("#period-list").innerHTML=`<p>${esc(label)}</p>`+s.periods.map(p=>`<article>${esc(p.period_key)} · ${p.status==="closed"?"Đã khóa":"Đang mở"} · [${invoiceDate(p.from_ts)}, ${invoiceDate(p.to_ts)})</article>`).join("")+(s.periods.length?"":"<p>Chưa có kỳ trong nguồn trạng thái này.</p>");
 }catch(err){showError(err);}});
-let reviewedImport=null;
-document.querySelector("#import-form").addEventListener("input",()=>{reviewedImport=null;document.querySelector("#import-retry").disabled=true;});
+let reviewedImport=null, importRevision=0, importFileRead=0;
+function invalidateImport() {
+  importRevision++;
+  reviewedImport=null;
+  document.querySelector("#import-retry").disabled=true;
+  document.querySelector("#import-result").innerHTML="";
+}
+document.querySelector("#import-form").addEventListener("input",invalidateImport);
+document.querySelector("#import-file").addEventListener("change",async event=>{
+  const file=event.currentTarget.files?.[0];
+  if(!file)return;
+  invalidateImport();
+  const revision=importRevision, epoch=statusEpoch, read=++importFileRead;
+  const button=document.querySelector("#import-form button");
+  button.disabled=true;
+  try {
+    const csv=await file.text();
+    if(revision!==importRevision)return;
+    document.querySelector("#import-form [name=csv]").value=csv;
+    document.querySelector("#import-result").textContent="Đã đọc CSV. Bấm Xem trước để kiểm tra từng dòng trước khi ghi.";
+  } catch(error) {
+    if(revision===importRevision)showError(error,epoch);
+  } finally {
+    // A newer chooser read owns the button until that read finishes.
+    if(read===importFileRead)button.disabled=false;
+  }
+});
 function renderImport(r){document.querySelector("#import-result").innerHTML=`<p>${r.dry_run?"Xem trước, chưa ghi":"Kết quả ghi / thử lại"} · Dòng hợp lệ: ${r.accepted_rows} · Đã ghi lần này: ${r.imported_rows} · Bỏ qua: ${r.skipped_rows} · Lỗi: ${r.errors.length}</p>`+r.errors.map(e=>`<article class="error">Dòng ${e.row}: ${esc(e.message)}</article>`).join("");}
-document.querySelector("#import-form").addEventListener("submit",async e=>{e.preventDefault();try{reviewedImport=null;document.querySelector("#import-retry").disabled=true;const f=new FormData(e.currentTarget),data={kind:f.get("kind"),csv:f.get("csv")};const r=await call("import_legacy_csv",{...data,dryRun:true,now:Math.floor(Date.now()/1000)});renderImport(r);reviewedImport=data;document.querySelector("#import-retry").disabled=false;}catch(err){showError(err);}});
-document.querySelector("#import-retry").addEventListener("click",async()=>{if(!reviewedImport)return;try{const r=await call("import_legacy_csv",{...reviewedImport,dryRun:false,now:Math.floor(Date.now()/1000)});renderImport(r);}catch(err){showError(err);}});
+document.querySelector("#import-form").addEventListener("submit",async event=>{
+  event.preventDefault();
+  if(document.querySelector("#import-form button").disabled)return;
+  invalidateImport();
+  const revision=importRevision;
+  try {
+    const form=new FormData(event.currentTarget),data={kind:form.get("kind"),csv:form.get("csv")};
+    const result=await call("import_legacy_csv",{...data,dryRun:true,now:Math.floor(Date.now()/1000)});
+    if(revision!==importRevision)return;
+    renderImport(result);
+    reviewedImport=data;
+    document.querySelector("#import-retry").disabled=false;
+  } catch(error) {if(revision===importRevision)showError(error);}
+});
+document.querySelector("#import-retry").addEventListener("click",async()=>{
+  if(!reviewedImport)return;
+  const revision=importRevision;
+  try {
+    const result=await call("import_legacy_csv",{...reviewedImport,dryRun:false,now:Math.floor(Date.now()/1000)});
+    if(revision===importRevision)renderImport(result);
+  } catch(error) {if(revision===importRevision)showError(error);}
+});
 document.querySelector("#ageing-form").addEventListener("submit",async e=>{
   e.preventDefault();const result=document.querySelector("#ageing-result");
   result.innerHTML='<p>Đang kiểm tra độ đầy đủ dữ liệu tuổi nợ…</p>';
@@ -915,10 +989,10 @@ document.querySelector("#ageing-form").addEventListener("submit",async e=>{
     result.innerHTML='<p>Số dư tuổi nợ đến cuối ngày đã chọn (giờ Việt Nam). Chỉ tính phát sinh và đảo/hủy có hiệu lực đến mốc này. Chưa có hạn riêng thì dùng ngày phát sinh.</p>'+status+(report.reasons||[]).map(r=>`<p>${esc(r)}</p>`).join("")+snapshot+
       `<p><strong>Tổng${cached?' trong ảnh chụp':''}: ${report.total==null?'Chưa đủ dữ liệu để kết luận':money(report.total)}</strong></p>`+
       rows.map(r=>`<article>${esc(r.code)} · ${esc(r.name)}<span class="money">Tổng: ${money(r.total)}</span>${r.buckets.filter(b=>!cached||b.amount>0).map(b=>`<span class="money">${esc(b.label)}: ${money(b.amount)}</span>`).join("")}</article>`).join("");
-  }catch(err){result.innerHTML=`<p><strong>Chưa đủ dữ liệu tuổi nợ.</strong> ${esc(String(err))}</p>`;showError(err);}
+  }catch(err){result.innerHTML=`<p><strong>Chưa đủ dữ liệu tuổi nợ.</strong> ${esc(errorText(err))}</p>`;showError(err);}
 });
 document.querySelector("#audit-refresh").addEventListener("click",async()=>{try{const rows=await call("list_audit_log");document.querySelector("#audit-list").innerHTML=rows.map(r=>`<article>${invoiceDate(r.occurred_at)} · ${esc(r.actor_name)} (${esc(r.actor_role)}) · Máy ${esc(r.machine_id)} · ${esc(r.action)} · ${esc(r.object_type)} ${esc(r.object_id)}<small>${esc(r.metadata)}</small></article>`).join("")||"Chưa có sự kiện.";}catch(err){showError(err);}});
-document.querySelector("#serial-sale-form [name=saleId]").addEventListener("change",e=>{const sale=sales.find(s=>s.id===Number(e.target.value));if(sale)document.querySelector("#serial-sale-form [name=customer]").value=String(sale.customer_id);});
+document.querySelector("#serial-sale-form [name=saleId]").addEventListener("change",e=>{const sale=sales.find(s=>s.id===Number(e.target.value));if(sale){const select=document.querySelector("#serial-sale-form [name=customer]");select.value=String(sale.customer_id);updateSelectValue(select);}});
 document.querySelector("#invoice-store-form").addEventListener("submit",e=>{e.preventDefault();const f=new FormData(e.currentTarget);localStorage.setItem("wise-store-name",f.get("store").trim());localStorage.setItem("wise-store-footer",f.get("footer").trim());showStoreName();if(previewSale)printInvoice(previewSale,document.querySelector("#invoice-paper").value);showMessage("Đã lưu cấu hình in trên máy này.");});
 document.querySelector("#invoice-store-form [name=store]").value=localStorage.getItem("wise-store-name")||"";
 document.querySelector("#invoice-store-form [name=footer]").value=localStorage.getItem("wise-store-footer")||"";
@@ -948,7 +1022,7 @@ for(const kind of ["customer","supplier"]){
       e.currentTarget.reset();
       const message=`Đã ghi phiếu ${kind==="customer"?"thu khách hàng":"trả nhà cung cấp"} #${paymentId}. Chờ máy chủ xác nhận nếu làm việc trên máy trạm.`;
       showMessage(message);
-      try{await refresh();}catch(err){showError(`${message} Chưa tải lại được danh sách: ${err}`);}
+      try{await refresh();}catch(err){showError(`${message} Chưa tải lại được danh sách: ${errorText(err)}`);}
     }catch(err){showError(err);}finally{saving=false;document.querySelector(`${id} button`).disabled=false;}
   });
 }
@@ -962,7 +1036,7 @@ document.querySelector("#expense-form").addEventListener("submit",async e=>{
     const id=await call("create_expense",{expenseType:f.get("expenseType"),expenseTime:businessTime(f.get("expenseTime")),amount:positiveDong(f.get("amount")),memo});
     e.currentTarget.reset();result.textContent=`Đã ghi chi phí #${id}. Giá trị và chi phí kỳ do backend ghi nhận; chờ máy chủ xác nhận nếu đang dùng máy trạm.`;
     showMessage(result.textContent);
-  }catch(err){result.textContent=`Chưa ghi được chi phí: ${err}`;showError(err);}finally{savingExpense=false;document.querySelector("#expense-form button").disabled=false;}
+  }catch(err){result.textContent=`Chưa ghi được chi phí: ${errorText(err)}`;showError(err);}finally{savingExpense=false;document.querySelector("#expense-form button").disabled=false;}
 });
 function reportTable(headers,rows){
   if(!rows.length)return '<p>Không có dòng dữ liệu trong kỳ đã chọn trên máy này.</p>';
@@ -988,7 +1062,7 @@ document.querySelector("#report-form").addEventListener("submit",async e=>{
     }else{
       result.innerHTML=scope+reportTable([[kind==="product"?"Mặt hàng":"Ngành hàng / kho xuất",false],["Doanh thu (đ)",true],["Trả hàng (đ)",true],["Doanh thu thuần (đ)",true]],r.map(x=>[`${x.code} · ${x.name}`,money(x.revenue),money(x.returns),money(x.net_revenue)]));
     }
-  }catch(err){result.innerHTML=`<p class="error">Chưa có báo cáo: ${esc(String(err))}</p>`;showError(err);}finally{readingReport=false;document.querySelector("#report-form button").disabled=false;}
+  }catch(err){result.innerHTML=`<p class="error">Chưa có báo cáo: ${esc(errorText(err))}</p>`;showError(err);}finally{readingReport=false;document.querySelector("#report-form button").disabled=false;}
 });
 for(const [id,command] of [["#backup-status","backup_status"],["#backup-now","backup_now"]]){
   document.querySelector(id).addEventListener("click",async()=>{
@@ -998,6 +1072,29 @@ for(const [id,command] of [["#backup-status","backup_status"],["#backup-now","ba
       const r=await call(command);
       result.textContent=command==="backup_now"?`Đã sao lưu và xác minh lúc ${invoiceDate(r.created_at)}. Mã kiểm tra: ${r.checksum}.`:
         `${r.settings.directory?"Đã có thư mục sao lưu.":"Chưa cấu hình thư mục sao lưu; chưa thể sao lưu ngay."} ${r.last_backup?`Lần sao lưu gần nhất: ${invoiceDate(r.last_backup.created_at)}.`:"Chưa có bản sao lưu."}`;
-    }catch(err){result.textContent=`Chưa thực hiện được: ${err}`;showError(err);}finally{button.disabled=false;}
+    }catch(err){result.textContent=`Chưa thực hiện được: ${errorText(err)}`;showError(err);}finally{button.disabled=false;}
   });
 }
+
+// A native select cannot wrap its selected option. Show long labels in normal flow.
+function updateSelectValue(select) {
+  const note=select.nextElementSibling;
+  if(!note?.classList.contains("select-value"))return;
+  const text=select.selectedOptions[0]?.textContent.trim()||"";
+  select.title=text;
+  note.textContent=text;
+  note.hidden=text.length<=24;
+}
+document.querySelectorAll("select").forEach(select=>{
+  const note=document.createElement("small");
+  note.className="select-value";
+  select.insertAdjacentElement("afterend",note);
+  const update=()=>updateSelectValue(select);
+  select.addEventListener("change",update);
+  new MutationObserver(update).observe(select,{childList:true,subtree:true,characterData:true});
+  update();
+});
+document.addEventListener("reset",event=>{
+  // Reset events fire before the native controls restore their default values.
+  Promise.resolve().then(()=>event.target.querySelectorAll("select").forEach(updateSelectValue));
+});

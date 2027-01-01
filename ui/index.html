@@ -107,12 +107,6 @@
               </div>
               <div id="overview-data"></div>
             </section>
-            <details class="device-info">
-              <summary>Trạng thái trên máy này</summary>
-              <p id="sync-summary">Đang đọc trạng thái đồng bộ…</p>
-              <p id="negative-stock-summary">Chưa có dữ liệu đối soát tồn âm.</p>
-              <p>Giá vốn và công nợ còn tạm tính khi chưa đối soát đủ với máy chủ. Không suy ra kết nối hiện tại từ lần đồng bộ trước.</p>
-            </details>
             <section class="card">
               <h2>Thao tác thường dùng</h2>
               <button type="button" data-open-module="sales">Tạo phiếu bán</button>
@@ -178,7 +172,7 @@
                   <label>Mặt hàng<select name="product" required><option value="">Chọn mặt hàng</option></select></label>
                   <label>Giá lẻ (đ / đơn vị gốc)<input name="retail" required type="number" min="0" step="1" placeholder="Giá lẻ (đ/đv gốc)"></label>
                   <label>Giá thợ (đ / đơn vị gốc)<input name="trade" required type="number" min="0" step="1" placeholder="Giá thợ (đ/đv gốc)"></label>
-                  <label>Giá công trình (đ / đơn vị gốc)<input name="project" required type="number" min="0" step="1" placeholder="Giá công trình (đ/đv gốc)"></label>
+                  <label>Giá công trình (đ / đơn vị gốc)<input name="project" required type="number" min="0" step="1" placeholder="Giá công trình (đ)"></label>
                   <button>Lưu ba bậc giá</button>
                 </form>
               </section>
@@ -205,7 +199,7 @@
                   <label>Mặt hàng<select name="product" required><option value="">Mặt hàng</option></select></label>
                   <label>Kho nhận / nhập<select name="warehouse" required><option value="">Kho nhận hàng tốt</option></select></label>
                   <label>Số lượng (tối đa 3 chữ số lẻ)<input name="quantity" required inputmode="decimal" placeholder="Số lượng trả"></label>
-                  <label>ID dòng phiếu bán gốc (tùy chọn)<input name="saleLine" type="number" min="1" step="1" placeholder="ID dòng phiếu bán gốc (tùy chọn)"></label>
+                  <label>ID dòng phiếu bán gốc (tùy chọn)<input name="saleLine" type="number" min="1" step="1" placeholder="ID dòng gốc"></label>
                   <label><input name="damaged" type="checkbox"> Hỏng / xước</label>
                   <button>Ghi phiếu trả</button>
                 </form>
@@ -261,7 +255,7 @@
               <form id="unit-form">
                 <label>Mặt hàng<select name="product" required><option value="">Chọn mặt hàng</option></select></label>
                 <label>Tên đơn vị<input name="name" required placeholder="Tên đơn vị"></label>
-                <label>Tử số quy đổi (đơn vị gốc)<input name="numerator" required type="number" min="1" placeholder="Đơn vị gốc / đơn vị này"></label>
+                <label>Tử số quy đổi (đơn vị gốc)<input name="numerator" required type="number" min="1" placeholder="Ví dụ: 100"></label>
                 <label>Mẫu số quy đổi<input name="denominator" value="1" required type="number" min="1" aria-label="Mẫu số"></label>
                 <button>Thêm đơn vị</button>
               </form>
@@ -459,6 +453,7 @@
               <h2>Import CSV và thử lại dòng lỗi</h2>
               <form id="import-form">
                 <label>Loại <select name="kind"><option value="customer_debts">Nợ khách hàng</option><option value="supplier_debts">Nợ nhà cung cấp</option><option value="products">Mặt hàng</option><option value="customers">Khách hàng</option><option value="suppliers">Nhà cung cấp</option></select></label>
+                <label>Chọn tệp CSV từ máy<input id="import-file" type="file" accept=".csv,text/csv"></label>
                 <label>Nội dung CSV có tiêu đề <textarea name="csv" rows="6" required></textarea></label>
                 <button>Xem trước, kiểm tra từng dòng</button>
               </form>
@@ -488,6 +483,12 @@
             </section>
           </div>
         </div>
+        <details class="device-info">
+          <summary>Trạng thái trên máy này</summary>
+          <p id="sync-summary">Đang đọc trạng thái đồng bộ…</p>
+          <p id="negative-stock-summary">Chưa có dữ liệu đối soát tồn âm.</p>
+          <p>Giá vốn và công nợ còn tạm tính khi chưa đối soát đủ với máy chủ. Không suy ra kết nối hiện tại từ lần đồng bộ trước.</p>
+        </details>
       </div>
     </main>
     <script src="./app.js"></script>

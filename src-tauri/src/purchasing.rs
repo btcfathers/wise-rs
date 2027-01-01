@@ -1,6 +1,6 @@
 //! Purchase documents, append-only stock postings, and supplier balances.
 
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::cost::{self, AllocationBasis, EventKind, LedgerEntry, PurchaseLine};
@@ -65,17 +65,17 @@ pub fn suppliers(db: &Connection) -> rusqlite::Result<Vec<Supplier>> {
 
 fn basis(value: &str) -> rusqlite::Result<AllocationBasis> { match value { "value"=>Ok(AllocationBasis::Value),"quantity"=>Ok(AllocationBasis::Quantity),_=>Err(rusqlite::Error::InvalidParameterName("Cơ sở phân bổ không hợp lệ.".into())) } }
 
-pub fn create_purchase(db: &mut Connection, supplier_id:i64, document_time:i64, basis_name:&str, freight:i64, discount:i64, paid:i64, lines:Vec<PurchaseInputLine>) -> rusqlite::Result<i64> {
-    let tx=db.transaction()?;
+pub fn create_purchase(db: &Connection, supplier_id:i64, document_time:i64, basis_name:&str, freight:i64, discount:i64, paid:i64, lines:Vec<PurchaseInputLine>) -> rusqlite::Result<i64> {
+    let tx=crate::write_intent::scope(db)?;
     let id=create_purchase_tx(&tx,supplier_id,document_time,basis_name,freight,discount,paid,lines)?;
     tx.commit()?;
     Ok(id)
 }
 
-pub(crate) fn create_purchase_tx(tx:&Transaction<'_>, supplier_id:i64, document_time:i64, basis_name:&str, freight:i64, discount:i64, paid:i64, lines:Vec<PurchaseInputLine>) -> rusqlite::Result<i64> {
+pub(crate) fn create_purchase_tx(tx:&Connection, supplier_id:i64, document_time:i64, basis_name:&str, freight:i64, discount:i64, paid:i64, lines:Vec<PurchaseInputLine>) -> rusqlite::Result<i64> {
     create_purchase_tx_with_global_id(tx,supplier_id,document_time,basis_name,freight,discount,paid,lines,None)
 }
-pub(crate) fn create_purchase_tx_with_global_id(tx:&Transaction<'_>, supplier_id:i64, document_time:i64, basis_name:&str, freight:i64, discount:i64, paid:i64, lines:Vec<PurchaseInputLine>, global_id:Option<&str>) -> rusqlite::Result<i64> {
+pub(crate) fn create_purchase_tx_with_global_id(tx:&Connection, supplier_id:i64, document_time:i64, basis_name:&str, freight:i64, discount:i64, paid:i64, lines:Vec<PurchaseInputLine>, global_id:Option<&str>) -> rusqlite::Result<i64> {
     crate::governance::guard_document_time_tx(tx,document_time)?;
     let basis=basis(basis_name).map_err(|e|e)?;
     if lines.is_empty() { return Err(rusqlite::Error::InvalidParameterName("Phiếu nhập phải có ít nhất một dòng.".into())); }
@@ -102,7 +102,7 @@ pub(crate) fn create_purchase_tx_with_global_id(tx:&Transaction<'_>, supplier_id
     Ok(id)
 }
 
-pub(crate) fn cancel_purchase_tx(tx:&Transaction<'_>,id:i64,document_time:i64)->rusqlite::Result<()> {
+pub(crate) fn cancel_purchase_tx(tx:&Connection,id:i64,document_time:i64)->rusqlite::Result<()> {
     let purchase:(i64,i64,i64,String,i64)=tx.query_row("SELECT supplier_id,total,paid,status,document_time FROM purchases WHERE id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
     crate::governance::require_director_tx(tx)?;
     crate::governance::guard_document_time_tx(tx,document_time)?;
@@ -117,7 +117,7 @@ pub(crate) fn cancel_purchase_tx(tx:&Transaction<'_>,id:i64,document_time:i64)->
     rebuild_balances(&tx)?;
     crate::governance::audit_tx(tx,"cancel","purchase",&id.to_string(),"{}")
 }
-pub fn cancel_purchase(db:&mut Connection,id:i64,document_time:i64)->rusqlite::Result<()> {crate::sync::cancel_purchase_and_enqueue(db,id,document_time)}
+pub fn cancel_purchase(db:&Connection,id:i64,document_time:i64)->rusqlite::Result<()> {crate::sync::cancel_purchase_and_enqueue(db,id,document_time)}
 
 pub fn purchases(db:&Connection)->rusqlite::Result<Vec<Purchase>> { let mut s=db.prepare("SELECT id,supplier_id,document_time,basis,freight,discount,total,paid,status FROM purchases ORDER BY document_time DESC,id DESC")?; let rows=s.query_map([],|r|Ok(Purchase{id:r.get(0)?,supplier_id:r.get(1)?,document_time:r.get(2)?,basis:r.get(3)?,freight:r.get(4)?,discount:r.get(5)?,total:r.get(6)?,paid:r.get(7)?,status:r.get(8)?}))?.collect(); rows }
 
@@ -172,7 +172,7 @@ pub(crate) fn read_stock_ledger(db:&Connection)->rusqlite::Result<Vec<LedgerEntr
     Ok(entries)
 }
 
-pub(crate) fn replace_purchase_tx(tx:&Transaction<'_>,old:i64,supplier:i64,time:i64,basis:&str,freight:i64,discount:i64,paid:i64,lines:Vec<PurchaseInputLine>)->rusqlite::Result<i64>{
+pub(crate) fn replace_purchase_tx(tx:&Connection,old:i64,supplier:i64,time:i64,basis:&str,freight:i64,discount:i64,paid:i64,lines:Vec<PurchaseInputLine>)->rusqlite::Result<i64>{
     crate::governance::require_director_tx(tx)?;
     cancel_purchase_tx(tx,old,time)?;
     create_purchase_tx(tx,supplier,time,basis,freight,discount,paid,lines)

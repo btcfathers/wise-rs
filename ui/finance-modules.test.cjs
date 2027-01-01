@@ -6,7 +6,7 @@ async function submit(u,id,values){const form=u.get(id);form.values=values;form.
 for(const kind of ['customer','supplier']){
   test(`${kind} payment posts one original document, integer dong and explicit ICT time`,async()=>{
     const u=fixture(async(c,a)=>{
-      if(c===`create_${kind}_payment`){assert.deepEqual({...a},{[kind==='customer'?'saleId':'purchaseId']:7,paymentTime:1798784400,amount:60000});return 9;}
+      if(c===`create_${kind}_payment`){assert.ok(a.intentId);const {intentId,...businessArgs}=a;assert.deepEqual({...businessArgs},{[kind==='customer'?'saleId':'purchaseId']:7,paymentTime:1798784400,amount:60000});return 9;}
       if(c==='sync_status')return {role:'client',pending:1,conflicts:0};return [];
     });
     await submit(u,`#${kind}-payment-form`,{[kind==='customer'?'saleId':'purchaseId']:'7',paymentTime:'2027-01-01T13:20',amount:'60000'});
@@ -25,7 +25,7 @@ for(const amount of ['1.5','1e3','9007199254740992','0','-1',''])test(`expense r
   assert.equal(u.calls.length,0);assert.match(u.get('#expense-result').textContent,/Chưa ghi được/);
 });
 test('expense uses the existing flat command signature and clears fields only after success',async()=>{
-  const u=fixture(async(c,a)=>{assert.equal(c,'create_expense');assert.deepEqual({...a},{expenseType:'fuel',expenseTime:1798784400,amount:50000,memo:'Diễn giải giả'});return 4;});
+  const u=fixture(async(c,a)=>{assert.equal(c,'create_expense');assert.ok(a.intentId);const {intentId,...businessArgs}=a;assert.deepEqual({...businessArgs},{expenseType:'fuel',expenseTime:1798784400,amount:50000,memo:'Diễn giải giả'});return 4;});
   await submit(u,'#expense-form',{expenseType:'fuel',expenseTime:'2027-01-01T13:20',amount:'50000',memo:' Diễn giải giả '});
   assert.match(u.get('#expense-result').textContent,/Đã ghi chi phí #4/);assert.equal(u.get('#expense-form').wasReset,true);
 });

@@ -1,6 +1,6 @@
 //! Core authorization, audit and period-closing rules for Task 10.
 
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use argon2::{password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString}, Algorithm, Argon2, Params, Version};
@@ -83,7 +83,7 @@ fn schema_sql() -> &'static str {
 fn migrate_requests(db:&Connection)->rusqlite::Result<()> {
     let sql:String=db.query_row("SELECT sql FROM sqlite_master WHERE name='cancellation_requests'",[],|r|r.get(0))?;
     if !sql.contains("replacement_json") {
-        let transaction=if db.is_autocommit(){Some(db.unchecked_transaction()?)}else{None};
+        let transaction=if db.is_autocommit(){Some(crate::write_intent::scope(db)?)}else{None};
         db.execute_batch("CREATE TABLE cancellation_requests_item7(
             id INTEGER PRIMARY KEY,document_type TEXT NOT NULL,document_id TEXT NOT NULL,
             document_time INTEGER NOT NULL,requested_by INTEGER NOT NULL REFERENCES app_users(id),
@@ -108,7 +108,7 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-pub fn migrate_tx(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+pub fn migrate_tx(tx: &Connection) -> rusqlite::Result<()> {
     tx.execute_batch(schema_sql())?;
     add_pin_columns(tx)?;
     migrate_requests(tx)?;
@@ -252,7 +252,7 @@ pub fn set_current_user(db: &Connection, name: &str, role: &str, machine_id: &st
     if name.trim().is_empty() || machine_id.trim().is_empty() { return Err(invalid("Tên và mã máy không được để trống.")); }
     // Read authority and update hash/session in one transaction. A concurrent
     // PIN change must never be overwritten by a stale successful login.
-    let tx = db.unchecked_transaction()?;
+    let tx = crate::write_intent::scope(db)?;
     let db: &Connection = &tx;
     let target: Option<(i64, Option<Vec<u8>>, Option<Vec<u8>>)> = db.query_row(
         "SELECT id,director_pin_hash,director_pin_salt FROM app_users WHERE name=?1 AND machine_id=?2 AND role=?3 AND active=1",
@@ -311,7 +311,7 @@ pub fn set_director_pin(db: &Connection, name: &str, machine_id: &str, new_pin: 
     migrate(db)?;
     require_director(db)?;
     let user_id: i64 = db.query_row("SELECT id FROM app_users WHERE name=?1 AND machine_id=?2 AND role='director' AND active=1", params![name.trim(), machine_id.trim()], |r| r.get(0)).optional()?.ok_or_else(|| invalid("Không tìm thấy hồ sơ Giám đốc."))?;
-    let tx = db.unchecked_transaction()?;
+    let tx = crate::write_intent::scope(db)?;
     set_pin_for_user(&tx, user_id, new_pin)?;
     audit(&tx, "change_director_pin", "app_user", &user_id.to_string(), "{}")?;
     tx.commit()
@@ -323,11 +323,11 @@ pub fn require_director(db: &Connection) -> rusqlite::Result<Actor> {
     Ok(actor)
 }
 
-pub fn require_director_tx(tx: &Transaction<'_>) -> rusqlite::Result<Actor> {
+pub fn require_director_tx(tx: &Connection) -> rusqlite::Result<Actor> {
     current_actor(tx).and_then(|actor| if actor.role == DIRECTOR { Ok(actor) } else { Err(invalid("Chỉ Giám đốc được phép thực hiện thao tác này.")) })
 }
 
-pub fn guard_document_time_tx(tx: &Transaction<'_>, document_time: i64) -> rusqlite::Result<()> {
+pub fn guard_document_time_tx(tx: &Connection, document_time: i64) -> rusqlite::Result<()> {
     migrate_tx(tx)?;
     let table = if paired_client(tx)? { "sync_period_closures" } else { "period_closures" };
     let closed: Option<String> = tx.query_row(&format!("SELECT period_key FROM {table} WHERE status='closed' AND ?1>=from_ts AND ?1<to_ts LIMIT 1"), [document_time], |r| r.get(0)).optional()?;
@@ -335,7 +335,7 @@ pub fn guard_document_time_tx(tx: &Transaction<'_>, document_time: i64) -> rusql
     Ok(())
 }
 
-pub fn audit_tx(tx: &Transaction<'_>, action: &str, object_type: &str, object_id: &str, metadata: &str) -> rusqlite::Result<()> {
+pub fn audit_tx(tx: &Connection, action: &str, object_type: &str, object_id: &str, metadata: &str) -> rusqlite::Result<()> {
     migrate_tx(tx)?;
     let actor = current_actor(tx)?;
     tx.execute("INSERT INTO audit_log(actor_user_id,actor_name,actor_role,machine_id,action,object_type,object_id,metadata_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)", params![actor.id,actor.name,actor.role,actor.machine_id,action,object_type,object_id,metadata])?;
@@ -351,7 +351,7 @@ pub fn audit(db: &Connection, action: &str, object_type: &str, object_id: &str, 
 
 pub fn request_cancellation(db: &Connection, document_type: &str, document_id: &str, document_time: i64, reason: &str) -> rusqlite::Result<i64> {
     let id=document_id.parse().map_err(|_|invalid("Mã phiếu không hợp lệ."))?;
-    let tx=db.unchecked_transaction()?;
+    let tx=crate::write_intent::scope(db)?;
     let request=request_correction_tx(&tx,document_type,id,document_time,None,reason)?;
     tx.commit()?;
     Ok(request)
@@ -375,13 +375,13 @@ pub(crate) fn original_time(db:&Connection,kind:&str,id:i64)->rusqlite::Result<i
     Ok(time)
 }
 
-pub(crate) fn guard_correction_tx(tx:&Transaction<'_>,kind:&str,id:i64,time:i64)->rusqlite::Result<i64> {
+pub(crate) fn guard_correction_tx(tx:&Connection,kind:&str,id:i64,time:i64)->rusqlite::Result<i64> {
     let original=original_time(tx,kind,id)?;
     guard_document_time_tx(tx,original)?;
     guard_document_time_tx(tx,time)?;
     Ok(original)
 }
-fn request_correction_tx(tx:&Transaction<'_>,kind:&str,id:i64,time:i64,replacement:Option<&serde_json::Value>,reason:&str)->rusqlite::Result<i64> {
+fn request_correction_tx(tx:&Connection,kind:&str,id:i64,time:i64,replacement:Option<&serde_json::Value>,reason:&str)->rusqlite::Result<i64> {
     let original=guard_correction_tx(tx,kind,id,time)?;
     let actor=current_actor(tx)?;
     if actor.role!=ACCOUNTANT {return Err(invalid("Giám đốc phải duyệt trực tiếp trong giao dịch hủy."))}
@@ -393,8 +393,8 @@ fn request_correction_tx(tx:&Transaction<'_>,kind:&str,id:i64,time:i64,replaceme
     Ok(request)
 }
 
-pub(crate) fn correct_document(db:&mut Connection,kind:&str,id:i64,time:i64,replacement:Option<serde_json::Value>)->rusqlite::Result<Option<i64>> {
-    let tx=db.transaction()?;
+pub(crate) fn correct_document(db:&Connection,kind:&str,id:i64,time:i64,replacement:Option<serde_json::Value>)->rusqlite::Result<Option<i64>> {
+    let tx=crate::write_intent::scope(db)?;
     let actor=current_actor(&tx)?;
     if actor.role==ACCOUNTANT {
         request_correction_tx(&tx,kind,id,time,replacement.as_ref(),"Kế toán yêu cầu sửa/hủy")?;
@@ -416,8 +416,8 @@ pub fn list_cancellation_requests(db: &Connection) -> rusqlite::Result<Vec<serde
     let rows=s.query_map([],|r| Ok(serde_json::json!({"id":r.get::<_,i64>(0)?,"document_type":r.get::<_,String>(1)?,"document_id":r.get::<_,String>(2)?,"document_time":r.get::<_,i64>(3)?,"requested_by":r.get::<_,String>(4)?,"requested_at":r.get::<_,i64>(5)?,"status":r.get::<_,String>(6)?,"decided_by":r.get::<_,String>(7)?,"decided_at":r.get::<_,i64>(8)?,"reason":r.get::<_,String>(9)?,"action":r.get::<_,String>(10)?})))?.collect(); rows
 }
 
-pub fn decide_cancellation(db: &mut Connection, request_id: i64, approve: bool, decision_time: i64) -> rusqlite::Result<()> {
-    let tx=db.transaction()?;
+pub fn decide_cancellation(db: &Connection, request_id: i64, approve: bool, decision_time: i64) -> rusqlite::Result<()> {
+    let tx=crate::write_intent::scope(db)?;
     let actor=require_director_tx(&tx)?;
     let (kind,object_id,status,replacement):(String,String,String,Option<String>)=tx.query_row("SELECT document_type,document_id,status,replacement_json FROM cancellation_requests WHERE id=?1",[request_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
     if status!="pending" {return Err(invalid("Yêu cầu hủy đã được xử lý."))}
@@ -439,7 +439,7 @@ fn paired_client(db: &Connection) -> rusqlite::Result<bool> {
 }
 
 pub fn close_period(db: &Connection, period_key: &str, from_ts: i64, to_ts: i64) -> rusqlite::Result<()> {
-    let tx=db.unchecked_transaction()?;
+    let tx=crate::write_intent::scope(db)?;
     let actor=require_director_tx(&tx)?;
     if paired_client(&tx)? { return Err(invalid("Chỉ máy chủ được khóa hoặc mở kỳ; máy trạm nhận trạng thái khi đồng bộ.")); }
     if to_ts<=from_ts {return Err(invalid("Khoảng kỳ không hợp lệ."))}
@@ -451,7 +451,7 @@ pub fn close_period(db: &Connection, period_key: &str, from_ts: i64, to_ts: i64)
 }
 
 pub fn reopen_period(db: &Connection, period_key: &str) -> rusqlite::Result<()> {
-    let tx=db.unchecked_transaction()?;
+    let tx=crate::write_intent::scope(db)?;
     let actor=require_director_tx(&tx)?;
     if paired_client(&tx)? { return Err(invalid("Chỉ máy chủ được khóa hoặc mở kỳ; máy trạm nhận trạng thái khi đồng bộ.")); }
     let range:Option<(i64,i64)>=tx.query_row("SELECT from_ts,to_ts FROM period_closures WHERE period_key=?1 AND status='closed'",[period_key],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;

@@ -1,5 +1,5 @@
 //! Append-only warehouse transfers, returns, and warranty serial history.
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use crate::{cost, purchasing};
 
@@ -40,12 +40,12 @@ pub fn migrate(db:&Connection)->rusqlite::Result<()> {
  Ok(())
 }
 
-fn post(tx:&Transaction<'_>,time:i64,doc:&str,warehouse:i64,product:i64,q:i64,v:i64,kind:&str)->rusqlite::Result<()> {
+fn post(tx:&Connection,time:i64,doc:&str,warehouse:i64,product:i64,q:i64,v:i64,kind:&str)->rusqlite::Result<()> {
  tx.execute("INSERT INTO stock_entries(document_time,document_id,warehouse_id,product_id,quantity_delta,value_delta,kind) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![time,doc,warehouse,product,q,v,kind])?; Ok(())
 }
-fn transit_warehouse(tx:&Transaction<'_>,global:&str)->rusqlite::Result<i64>{let code=format!("__TRANSIT_{}",global.chars().filter(|c|c.is_ascii_alphanumeric()).take(32).collect::<String>());let id:Option<i64>=tx.query_row("SELECT id FROM warehouses WHERE code=?1",[&code],|r|r.get(0)).optional()?;if let Some(id)=id{return Ok(id)}tx.execute("INSERT INTO warehouses(code,name,retired) VALUES(?1,?2,1)",params![code,format!("Đang chuyển {global}")])?;Ok(tx.last_insert_rowid())}
+fn transit_warehouse(tx:&Connection,global:&str)->rusqlite::Result<i64>{let code=format!("__TRANSIT_{}",global.chars().filter(|c|c.is_ascii_alphanumeric()).take(32).collect::<String>());let id:Option<i64>=tx.query_row("SELECT id FROM warehouses WHERE code=?1",[&code],|r|r.get(0)).optional()?;if let Some(id)=id{return Ok(id)}tx.execute("INSERT INTO warehouses(code,name,retired) VALUES(?1,?2,1)",params![code,format!("Đang chuyển {global}")])?;Ok(tx.last_insert_rowid())}
 
-pub fn create_transfer_tx(tx:&Transaction<'_>,global:&str,time:i64,freight:i64,lines:Vec<TransferLine>)->rusqlite::Result<i64>{
+pub fn create_transfer_tx(tx:&Connection,global:&str,time:i64,freight:i64,lines:Vec<TransferLine>)->rusqlite::Result<i64>{
  crate::governance::guard_document_time_tx(tx,time)?;
  if lines.is_empty()||freight<0{return Err(rusqlite::Error::InvalidParameterName("Phiếu chuyển cần dòng hàng và phí không âm.".into()))}
  let mut weights=Vec::new();let mut values=Vec::new();let mut seen=std::collections::HashSet::new();
@@ -55,13 +55,13 @@ pub fn create_transfer_tx(tx:&Transaction<'_>,global:&str,time:i64,freight:i64,l
  for (i,l) in lines.iter().enumerate(){let tw=transit_warehouse(tx,global)?;tx.execute("INSERT INTO transfer_lines(transfer_id,product_id,source_warehouse_id,receiving_warehouse_id,transit_warehouse_id,quantity_milli,carrying_value,freight_value) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",params![id,l.product_id,l.source_warehouse_id,l.receiving_warehouse_id,tw,l.quantity_milli,values[i],fees[i]])?;post(tx,time,global,l.source_warehouse_id,l.product_id,-l.quantity_milli,-values[i],"transfer")?;post(tx,time,global,tw,l.product_id,l.quantity_milli,values[i],"transfer")?;}
  purchasing::rebuild_balances(tx)?;crate::governance::audit_tx(tx,"create","transfer",&id.to_string(),"{}")?;Ok(id)
 }
-pub fn create_transfer(db:&mut Connection,global:&str,time:i64,freight:i64,lines:Vec<TransferLine>)->rusqlite::Result<i64>{let tx=db.transaction()?;let id=create_transfer_tx(&tx,global,time,freight,lines)?;tx.commit()?;Ok(id)}
-pub fn confirm_receipt_tx(tx:&Transaction<'_>,id:i64,time:i64)->rusqlite::Result<()>{crate::governance::guard_document_time_tx(tx,time)?;let status:String=tx.query_row("SELECT status FROM transfers WHERE id=?1",[id],|r|r.get(0))?;if status!="awaiting_receipt"{return Err(rusqlite::Error::InvalidParameterName("Phiếu chuyển không ở trạng thái chờ nhận.".into()))}let mut s=tx.prepare("SELECT product_id,receiving_warehouse_id,transit_warehouse_id,quantity_milli,carrying_value,freight_value FROM transfer_lines WHERE transfer_id=?1 ORDER BY id")?;let rows=s.query_map([id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,i64>(3)?,r.get::<_,i64>(4)?,r.get::<_,i64>(5)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;drop(s);for(p,d,t,q,v,f)in rows{post(tx,time,&format!("transfer:{id}:receipt"),t,p,-q,-v,"transfer_receipt")?;post(tx,time,&format!("transfer:{id}:receipt"),d,p,q,v.checked_add(f).ok_or(rusqlite::Error::IntegralValueOutOfRange(0,v))?,"transfer_receipt")?;}tx.execute("UPDATE transfers SET status='received' WHERE id=?1",[id])?;purchasing::rebuild_balances(tx)?;crate::governance::audit_tx(tx,"confirm_receipt","transfer",&id.to_string(),"{}")}
-pub fn confirm_receipt(db:&mut Connection,id:i64,time:i64)->rusqlite::Result<()>{let tx=db.transaction()?;confirm_receipt_tx(&tx,id,time)?;tx.commit()}
-pub fn cancel_transfer_tx(tx:&Transaction<'_>,id:i64,time:i64)->rusqlite::Result<()>{crate::governance::require_director_tx(tx)?;crate::governance::guard_correction_tx(tx,"transfer",id,time)?;let status:String=tx.query_row("SELECT status FROM transfers WHERE id=?1",[id],|r|r.get(0))?;if status=="cancelled"{return Err(rusqlite::Error::InvalidParameterName("Phiếu chuyển đã hủy.".into()))}let mut s=tx.prepare("SELECT product_id,source_warehouse_id,receiving_warehouse_id,transit_warehouse_id,quantity_milli,carrying_value,freight_value FROM transfer_lines WHERE transfer_id=?1 ORDER BY id")?;let rows=s.query_map([id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,i64>(3)?,r.get::<_,i64>(4)?,r.get::<_,i64>(5)?,r.get::<_,i64>(6)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;drop(s);for(p,src,dst,t,q,v,f)in rows{if status=="awaiting_receipt"{post(tx,time,&format!("transfer:{id}:cancel"),t,p,-q,-v,"reversal")?;post(tx,time,&format!("transfer:{id}:cancel"),src,p,q,v,"reversal")?;}else{post(tx,time,&format!("transfer:{id}:cancel"),dst,p,-q,-v-f,"reversal")?;post(tx,time,&format!("transfer:{id}:cancel"),src,p,q,v,"reversal")?;}}tx.execute("UPDATE transfers SET status='cancelled' WHERE id=?1",[id])?;purchasing::rebuild_balances(tx)?;crate::governance::audit_tx(tx,"cancel","transfer",&id.to_string(),"{}")}
-pub fn cancel_transfer(db:&mut Connection,id:i64,time:i64)->rusqlite::Result<()> {crate::sync::cancel_transfer_and_enqueue(db,id,time)}
+pub fn create_transfer(db:&Connection,global:&str,time:i64,freight:i64,lines:Vec<TransferLine>)->rusqlite::Result<i64>{let tx=crate::write_intent::scope(db)?;let id=create_transfer_tx(&tx,global,time,freight,lines)?;tx.commit()?;Ok(id)}
+pub fn confirm_receipt_tx(tx:&Connection,id:i64,time:i64)->rusqlite::Result<()>{crate::governance::guard_document_time_tx(tx,time)?;let status:String=tx.query_row("SELECT status FROM transfers WHERE id=?1",[id],|r|r.get(0))?;if status!="awaiting_receipt"{return Err(rusqlite::Error::InvalidParameterName("Phiếu chuyển không ở trạng thái chờ nhận.".into()))}let mut s=tx.prepare("SELECT product_id,receiving_warehouse_id,transit_warehouse_id,quantity_milli,carrying_value,freight_value FROM transfer_lines WHERE transfer_id=?1 ORDER BY id")?;let rows=s.query_map([id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,i64>(3)?,r.get::<_,i64>(4)?,r.get::<_,i64>(5)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;drop(s);for(p,d,t,q,v,f)in rows{post(tx,time,&format!("transfer:{id}:receipt"),t,p,-q,-v,"transfer_receipt")?;post(tx,time,&format!("transfer:{id}:receipt"),d,p,q,v.checked_add(f).ok_or(rusqlite::Error::IntegralValueOutOfRange(0,v))?,"transfer_receipt")?;}tx.execute("UPDATE transfers SET status='received' WHERE id=?1",[id])?;purchasing::rebuild_balances(tx)?;crate::governance::audit_tx(tx,"confirm_receipt","transfer",&id.to_string(),"{}")}
+pub fn confirm_receipt(db:&Connection,id:i64,time:i64)->rusqlite::Result<()>{let tx=crate::write_intent::scope(db)?;confirm_receipt_tx(&tx,id,time)?;tx.commit()}
+pub fn cancel_transfer_tx(tx:&Connection,id:i64,time:i64)->rusqlite::Result<()>{crate::governance::require_director_tx(tx)?;crate::governance::guard_correction_tx(tx,"transfer",id,time)?;let status:String=tx.query_row("SELECT status FROM transfers WHERE id=?1",[id],|r|r.get(0))?;if status=="cancelled"{return Err(rusqlite::Error::InvalidParameterName("Phiếu chuyển đã hủy.".into()))}let mut s=tx.prepare("SELECT product_id,source_warehouse_id,receiving_warehouse_id,transit_warehouse_id,quantity_milli,carrying_value,freight_value FROM transfer_lines WHERE transfer_id=?1 ORDER BY id")?;let rows=s.query_map([id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,i64>(3)?,r.get::<_,i64>(4)?,r.get::<_,i64>(5)?,r.get::<_,i64>(6)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;drop(s);for(p,src,dst,t,q,v,f)in rows{if status=="awaiting_receipt"{post(tx,time,&format!("transfer:{id}:cancel"),t,p,-q,-v,"reversal")?;post(tx,time,&format!("transfer:{id}:cancel"),src,p,q,v,"reversal")?;}else{post(tx,time,&format!("transfer:{id}:cancel"),dst,p,-q,-v-f,"reversal")?;post(tx,time,&format!("transfer:{id}:cancel"),src,p,q,v,"reversal")?;}}tx.execute("UPDATE transfers SET status='cancelled' WHERE id=?1",[id])?;purchasing::rebuild_balances(tx)?;crate::governance::audit_tx(tx,"cancel","transfer",&id.to_string(),"{}")}
+pub fn cancel_transfer(db:&Connection,id:i64,time:i64)->rusqlite::Result<()> {crate::sync::cancel_transfer_and_enqueue(db,id,time)}
 
-pub fn create_return_tx(tx:&Transaction<'_>,global:&str,time:i64,customer:Option<i64>,kind:&str,lines:Vec<ReturnLine>)->rusqlite::Result<i64>{
+pub fn create_return_tx(tx:&Connection,global:&str,time:i64,customer:Option<i64>,kind:&str,lines:Vec<ReturnLine>)->rusqlite::Result<i64>{
  if lines.is_empty()||!matches!(kind,"customer"|"surplus"){return Err(rusqlite::Error::InvalidParameterName("Phiếu trả cần dòng hàng hợp lệ.".into()))}
  crate::governance::guard_document_time_tx(tx,time)?;
  // Track owed once per original sale, so multiple lines in this document do not
@@ -95,7 +95,7 @@ pub fn create_return_tx(tx:&Transaction<'_>,global:&str,time:i64,customer:Option
  tx.execute("UPDATE returns SET customer_id=?1 WHERE id=?2",params![effective_customer,id])?;
  purchasing::rebuild_balances(tx)?;crate::governance::audit_tx(tx,"create","return",&id.to_string(),"{}")?;Ok(id)
 }
-pub fn create_return(db:&mut Connection,global:&str,time:i64,customer:Option<i64>,kind:&str,lines:Vec<ReturnLine>)->rusqlite::Result<i64>{let tx=db.transaction()?;let id=create_return_tx(&tx,global,time,customer,kind,lines)?;tx.commit()?;Ok(id)}
+pub fn create_return(db:&Connection,global:&str,time:i64,customer:Option<i64>,kind:&str,lines:Vec<ReturnLine>)->rusqlite::Result<i64>{let tx=crate::write_intent::scope(db)?;let id=create_return_tx(&tx,global,time,customer,kind,lines)?;tx.commit()?;Ok(id)}
 
 pub fn register_serial(db:&Connection,serial:&str,product:i64,warehouse:i64,time:i64)->rusqlite::Result<()>{if serial.trim().is_empty(){return Err(rusqlite::Error::InvalidParameterName("Serial không được để trống.".into()))}db.execute("INSERT INTO warranty_serials(serial,product_id,warehouse_id,status,created_at) VALUES(?1,?2,?3,'available',?4)",params![serial.trim(),product,warehouse,time])?;Ok(())}
 pub fn sell_serial(db:&Connection,serial:&str,sale_id:i64,customer:i64,time:i64)->rusqlite::Result<()>{let valid:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM warranty_serials ws JOIN sale_lines sl ON sl.product_id=ws.product_id AND sl.warehouse_id=ws.warehouse_id WHERE ws.serial=?1 AND ws.status='available' AND sl.sale_id=?2)",[serial.trim(),&sale_id.to_string()],|r|r.get(0))?;if !valid{return Err(rusqlite::Error::InvalidParameterName("Serial chưa sẵn sàng hoặc mặt hàng/kho không khớp phiếu bán.".into()))}let customer_matches:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sales WHERE id=?1 AND customer_id=?2 AND status='posted')",params![sale_id,customer],|r|r.get(0))?;if !customer_matches{return Err(rusqlite::Error::InvalidParameterName("Khách không khớp phiếu bán.".into()))}let n=db.execute("UPDATE warranty_serials SET status='sold',sale_id=?1,customer_id=?2,sale_time=?3 WHERE serial=?4 AND status='available'",params![sale_id,customer,time,serial.trim()])?;if n==0{return Err(rusqlite::Error::InvalidParameterName("Serial không tồn tại hoặc không còn ở trạng thái có thể bán.".into()))}Ok(())}
@@ -128,13 +128,13 @@ pub fn lookup_serial(db:&Connection,serial:&str)->rusqlite::Result<Option<Warran
    vec![purchasing::PurchaseInputLine{product_id:product, warehouse_id:w, paid_quantity:100_000, free_quantity:0, goods_value:600_000, value_weight:600_000}]).unwrap();
   (d, w, product, cuon, supplier)
  }
- fn gate3_sale(d: &mut Connection, w: i64, product: i64, cuon: i64, paid: i64) -> (i64, i64) {
+ fn gate3_sale(d: &Connection, w: i64, product: i64, cuon: i64, paid: i64) -> (i64, i64) {
   let sale = sales::create_sale(d, 1, "retail", 10, 0, paid,
    vec![sales::SaleInputLine{product_id:product, warehouse_id:w, unit_id:cuon, quantity_milli:1_000, unit_price:10_000}]).unwrap();
   let line: i64 = d.query_row("SELECT id FROM sale_lines WHERE sale_id=?1", [sale], |r| r.get(0)).unwrap();
   (sale, line)
  }
- fn gate3_return(d: &mut Connection, global: &str, time: i64, w: i64, product: i64, line: i64, metres_milli: i64) {
+ fn gate3_return(d: &Connection, global: &str, time: i64, w: i64, product: i64, line: i64, metres_milli: i64) {
   create_return(d, global, time, Some(1), "customer",
    vec![ReturnLine{product_id:product, warehouse_id:w, quantity_milli:metres_milli, original_sale_line_id:Some(line), damaged:false}]).unwrap();
  }

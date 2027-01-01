@@ -254,8 +254,8 @@ test('debt CSV preview and retry retain exact headers, source code, date and int
   const form=u.get('#import-form');form.values={kind:'customer_debts',csv};
   await form.listeners.submit({preventDefault(){},currentTarget:form});
   await u.get('#import-retry').listeners.click();
-  assert.equal(u.calls.length,2);
-  for(const [i,call] of u.calls.entries()){
+  const imports=u.calls.filter(x=>x.c==="import_legacy_csv");assert.equal(imports.length,2);
+  for(const [i,call] of imports.entries()){
     assert.equal(call.c,'import_legacy_csv');assert.equal(call.a.csv,csv);
     assert.equal(call.a.kind,'customer_debts');assert.equal(call.a.dryRun,i===0);
   }

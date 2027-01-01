@@ -29,7 +29,9 @@ impl Fixture {
         Self { view, app, dir }
     }
 
-    fn invoke(&self, command: &str, args: Value) -> Result<Value, Value> {
+    fn invoke(&self, command: &str, mut args: Value) -> Result<Value, Value> {
+        static INTENT:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
+        if args.get("intentId").is_none(){args["intentId"]=json!(format!("FAKE-IPC-INTENT-{:08}",INTENT.fetch_add(1,std::sync::atomic::Ordering::Relaxed)));}
         tauri::test::get_ipc_response(&self.view, InvokeRequest {
             cmd: command.into(), callback: tauri::ipc::CallbackFn(0), error: tauri::ipc::CallbackFn(1),
             url: if cfg!(windows) { "http://tauri.localhost" } else { "tauri://localhost" }.parse().unwrap(),
@@ -64,7 +66,7 @@ impl Fixture {
 // Supply well-typed arguments so denial must come from authorization, never IPC decoding.
 fn args(f: &Fixture) -> Value {
     let mut input = json!({"directory":f.dir.0.join("forbidden"),"backupPath":f.dir.0.join("missing.sqlite3"),
-        "id":1,"productId":1,"warehouseId":1,"groupId":1,"supplierId":1,"customerId":1,
+        "intentId":"FAKE-AUTH-INTENT-0001","id":1,"productId":1,"warehouseId":1,"groupId":1,"supplierId":1,"customerId":1,
         "saleId":1,"purchaseId":1,"openingEntryId":1,"paymentId":1,"requestId":1,
         "code":"FAKE","name":"Hàng giả","specification":"","barcode":null,"baseUnit":"cái",
         "defaultWarehouseId":1,"retired":true,"numerator":1,"denominator":1,"query":"",
@@ -243,3 +245,6 @@ fn bank_loan_ipc_separates_forecast_accrual_and_payment() {
     assert_eq!(result["interest_expense"],7000);
     assert_eq!(result["operating_expenses"],0);
 }
+
+#[path="p0_tests.rs"]
+mod p0_tests;

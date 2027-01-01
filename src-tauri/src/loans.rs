@@ -338,8 +338,8 @@ pub fn report(db: &Connection, from: i64, to: i64) -> Result<Value> {
     )
 }
 
-pub fn post(db: &mut Connection, mut e: Entry) -> Result<i64> {
-    let tx = db.transaction()?;
+pub fn post(db: &Connection, mut e: Entry) -> Result<i64> {
+    let tx = crate::write_intent::scope(db)?;
     governance::current_actor(&tx)?;
     if sync::is_paired_client(&tx)? {
         return Err(invalid("Chỉ ghi sổ vay trên máy chủ hoặc máy độc lập."));

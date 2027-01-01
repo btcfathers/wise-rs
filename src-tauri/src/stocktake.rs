@@ -4,7 +4,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct StocktakeLine {
     pub product_id: i64,
     pub warehouse_id: i64,
@@ -82,13 +82,13 @@ fn total_value(quantity_milli: i64, unit_cost: i64) -> Result<i64, rusqlite::Err
 
 fn actor(db: &Connection) -> rusqlite::Result<crate::governance::Actor> { crate::governance::current_actor(db) }
 
-pub fn create_stocktake(db: &mut Connection, document_id: &str, kind: &str, document_time: i64, reason: &str, lines: Vec<StocktakeLine>) -> rusqlite::Result<StocktakeResult> {
-    let tx=db.transaction()?;
+pub fn create_stocktake(db: &Connection, document_id: &str, kind: &str, document_time: i64, reason: &str, lines: Vec<StocktakeLine>) -> rusqlite::Result<StocktakeResult> {
+    let tx=crate::write_intent::scope(db)?;
     let result=create_stocktake_tx(&tx,document_id,kind,document_time,reason,lines)?;
     tx.commit()?; Ok(result)
 }
 
-pub(crate) fn create_stocktake_tx(tx: &rusqlite::Transaction<'_>, document_id: &str, kind: &str, document_time: i64, reason: &str, lines: Vec<StocktakeLine>) -> rusqlite::Result<StocktakeResult> {
+pub(crate) fn create_stocktake_tx(tx: &Connection, document_id: &str, kind: &str, document_time: i64, reason: &str, lines: Vec<StocktakeLine>) -> rusqlite::Result<StocktakeResult> {
     if document_id.trim().is_empty() || reason.trim().is_empty() || !matches!(kind, "opening" | "periodic") || lines.is_empty() {
         return Err(error("Kiểm kê cần mã phiếu, lý do, loại hợp lệ và ít nhất một dòng."));
     }
@@ -170,12 +170,12 @@ fn debt_date_time(date: &str) -> Result<i64, String> {
     Ok(days_from_civil * 86_400)
 }
 
-fn import_debts(db: &mut Connection, kind: &str, csv: &str, rows: Vec<Vec<String>>, batch_key: String, dry_run: bool, now: i64) -> rusqlite::Result<ImportReport> {
+fn import_debts(db: &Connection, kind: &str, csv: &str, rows: Vec<Vec<String>>, batch_key: String, dry_run: bool, now: i64) -> rusqlite::Result<ImportReport> {
     let party = if kind == "customer_debts" { "customer" } else { "supplier" };
     let mut report = ImportReport { batch_key: batch_key.clone(), dry_run, total_rows: rows.len(), accepted_rows: 0, imported_rows: 0, skipped_rows: 0, already_imported: false, errors: Vec::new() };
     // Classify and insert in one transaction. Dry runs only read; the same
     // classifier reserves each first valid source for later rows in the file.
-    let mut tx = db.transaction()?;
+    let mut tx = crate::write_intent::scope(db)?;
     let mut seen = std::collections::HashMap::<String, (i64, i64, Option<i64>)>::new();
     let mut accepted = Vec::new();
     for (index, row) in rows.iter().enumerate() {
@@ -236,7 +236,7 @@ fn import_debts(db: &mut Connection, kind: &str, csv: &str, rows: Vec<Vec<String
     Ok(report)
 }
 
-pub fn import_legacy_csv(db: &mut Connection, kind: &str, csv: &str, dry_run: bool, now: i64) -> rusqlite::Result<ImportReport> {
+pub fn import_legacy_csv(db: &Connection, kind: &str, csv: &str, dry_run: bool, now: i64) -> rusqlite::Result<ImportReport> {
     let headers_expected=required_headers(kind).ok_or_else(||error("Loại nhập CSV không được hỗ trợ."))?;
     let (headers, rows)=parse_csv(csv).map_err(error)?;
     if headers.iter().map(String::as_str).collect::<Vec<_>>() != headers_expected {
@@ -265,7 +265,7 @@ pub fn import_legacy_csv(db: &mut Connection, kind: &str, csv: &str, dry_run: bo
     }
     let mut report=ImportReport{batch_key:batch_key.clone(),dry_run,total_rows:rows.len(),accepted_rows:valid.len(),imported_rows:0,skipped_rows:0,already_imported:false,errors};
     if dry_run { return Ok(report); }
-    let mut tx=db.transaction()?;
+    let mut tx=crate::write_intent::scope(db)?;
     for (row_no,row) in valid { let mut savepoint=tx.savepoint()?; let result={ let db=&savepoint; (||->rusqlite::Result<()> { let get=|i:usize|row.get(i).map(|s|s.trim()).unwrap_or(""); let code=if kind=="customers"&&get(0)=="0"{"WALK-IN"}else{get(0)};
         match kind { "products"=>{db.execute("INSERT INTO products(code,name) VALUES(?1,?2)",params![code,get(1)])?;let id=db.last_insert_rowid();db.execute("INSERT INTO product_units(product_id,name,numerator,denominator,is_base) VALUES(?1,?2,1,1,1)",params![id,get(2)])?;},
         "customers"=>{if code!="WALK-IN"{db.execute("INSERT INTO customers(code,name,kind) VALUES(?1,?2,?3)",params![code,get(1),get(2)])?;}},

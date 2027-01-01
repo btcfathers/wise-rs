@@ -12,9 +12,11 @@ fn hold1_preview_is_read_only_even_on_preview_errors() {
         f.db(|c|{assert_eq!(c.total_changes(),changes);assert!(!c.query_row::<bool,_,_>("PRAGMA query_only",[],|r|r.get(0)).unwrap());});
     }
     let backup=f.invoke("backup_now",json!({})).unwrap();
-    for path in [f.dir.0.join("fixture.sqlite3"),PathBuf::from(backup["path"].as_str().unwrap())]{
-        let bytes=fs::read(path).unwrap();assert!(!String::from_utf8_lossy(&bytes).contains("FAKE-PREVIEW"));
-    }
+    // Read the backup copy, not the live database file: Windows denies
+    // reading a database file that is still open. The backup is taken from
+    // the same database, so persisted preview content would appear here too.
+    let bytes=fs::read(PathBuf::from(backup["path"].as_str().unwrap())).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("FAKE-PREVIEW"));
 }
 #[test]
 fn hold1_actual_receipt_retains_digest_only() {

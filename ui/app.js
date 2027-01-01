@@ -1190,8 +1190,14 @@ document.querySelector("#import-template").addEventListener("click",()=>{
 });
 let reviewedImport=null, importRevision=0, importFileRead=0, importFirstResult=null, importInvalidSelection=false;
 function invalidateImport(event) {
-  if(event?.target?.matches?.("textarea[name=csv]")){
+  // The chooser owns both native file events. A bubbling form listener must
+  // never invalidate the revision captured by that same asynchronous read.
+  if(event?.target?.matches?.("#import-file"))return;
+  if(event?.target?.matches?.("textarea[name=csv],select[name=kind]")){
+    importFileRead++; // A manual edit or kind change cancels every older read.
     importInvalidSelection=false;document.querySelector("#import-preview").disabled=false;
+    document.querySelector("#import-file").value="";
+    document.querySelector("#import-filename").textContent="Nội dung đang nhập trực tiếp; hãy xem trước lại trước khi ghi.";
   }
   importRevision++;
   importFirstResult=null;
@@ -1204,20 +1210,21 @@ document.querySelector("#import-form").addEventListener("input",invalidateImport
 document.querySelector("#import-form").addEventListener("change",invalidateImport);
 document.querySelector("#import-file").addEventListener("change",async event=>{const submittedForm=event.currentTarget;
   const file=submittedForm.files?.[0];
-  if(!file)return;
-  invalidateImport();importInvalidSelection=true;
+  invalidateImport();
+  if(!file){importFileRead++;importInvalidSelection=false;document.querySelector("#import-preview").disabled=false;document.querySelector("#import-filename").textContent="Chưa chọn tệp";return;}
+  importInvalidSelection=true;
   document.querySelector("#import-filename").textContent="Đã chọn tệp: "+file.name;
   const revision=importRevision, epoch=statusEpoch, read=++importFileRead;
   const button=document.querySelector("#import-preview");
   button.disabled=true;
   try {
     const csv=await readCsvFile(file);
-    if(revision!==importRevision)return;
+    if(revision!==importRevision || read!==importFileRead)return;
     importInvalidSelection=false;
     document.querySelector("#import-form [name=csv]").value=csv;
     document.querySelector("#import-result").textContent="Đã đọc CSV. Bấm Xem trước để kiểm tra từng dòng trước khi ghi.";
   } catch(error) {
-    if(read===importFileRead){
+    if(read===importFileRead && revision===importRevision){
       submittedForm.value="";importInvalidSelection=true;
       document.querySelector("#import-filename").textContent="Tệp không hợp lệ: "+file.name;
       showError(error,epoch);
@@ -1242,7 +1249,7 @@ document.querySelector("#import-form").addEventListener("submit",async event=>{c
     reviewedImport=data;
     document.querySelector("#import-retry").disabled=false;
   } catch(error) {if(revision===importRevision)showError(error);}
-  finally{document.querySelector("#import-preview").disabled=false;}
+  finally{if(revision===importRevision)document.querySelector("#import-preview").disabled=importInvalidSelection;}
 });
 onWrite(document.querySelector("#import-retry"),"click",async()=>{
   if(!reviewedImport || (importFirstResult && !importFirstResult.errors.length))return;
@@ -1558,7 +1565,7 @@ function installFormRows(form){
   }
 }
 if(typeof HTMLInputElement!=="undefined")document.querySelectorAll("form").forEach(installFormRows);
-document.querySelector("#import-choose").addEventListener("click",()=>document.querySelector("#import-file").click());
+document.querySelector("#import-choose").addEventListener("click",()=>{const file=document.querySelector("#import-file");file.value="";file.click();});
 document.querySelector("#import-file").addEventListener("input",()=>{
   document.querySelector("#import-filename").textContent=document.querySelector("#import-file").files?.[0]?.name||"Chưa chọn tệp";
 });

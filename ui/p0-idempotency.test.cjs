@@ -119,7 +119,7 @@ test('P0 slow CSV preview ignores changed data; committed first result survives 
     return {dry_run:a.dryRun,accepted_rows:1,imported_rows:a.dryRun?0:posts===1?1:0,skipped_rows:0,errors:[{row:3,message:'Invented missing party'}]};
   });
   const form=u.get('#import-form');form.values={kind:'customer_debts',csv:'FAKE-A'};
-  const first=dispatch(u,'#import-form',form.values);form.listeners.change();release();await first;
+  const first=dispatch(u,'#import-form',form.values);form.listeners.change({target:{matches:s=>s==='textarea[name=csv],select[name=kind]'}});release();await first;
   assert.equal(u.get('#import-retry').disabled,true);
   slow=false;await dispatch(u,'#import-form',{kind:'customer_debts',csv:'FAKE-B'});
   await u.get('#import-retry').listeners.click();const initial=u.get('#import-first-result').innerHTML;

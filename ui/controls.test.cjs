@@ -121,7 +121,7 @@ test('typing during a file read preserves new text and unlocks preview when that
   const u=fixture();
   const pending=u.get('#import-file').listeners.change({currentTarget:{files:[csvFile('invented.csv',()=>new Promise(r=>{finish=r;}))]}});
   u.get('#import-form [name=csv]').value='new invented CSV';
-  u.get('#import-form').listeners.input({target:{matches:s=>s==='textarea[name=csv]'}});finish('old invented CSV');await pending;
+  u.get('#import-form').listeners.input({target:{matches:s=>s==='textarea[name=csv],select[name=kind]'}});finish('old invented CSV');await pending;
   assert.equal(u.get('#import-form [name=csv]').value,'new invented CSV');
   assert.equal(u.get('#import-preview').disabled,false);
   assert.equal(u.get('#import-retry').disabled,true);

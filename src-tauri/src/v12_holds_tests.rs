@@ -139,3 +139,20 @@ fn hold3_director_rejection_keeps_original_and_never_reposts_request() {
         f.db(|c|assert_eq!(c.query_row::<i64,_,_>("SELECT COUNT(*) FROM cancellation_requests",[],|r|r.get(0)).unwrap(),2));
     }
 }
+#[test]
+fn b002_import_preview_and_deliberate_same_source_retry_use_actual_ipc() {
+    let f=Fixture::new();seed(&f);
+    f.db(|c|{sales::save_customer(c,None,"0007","Invented CSV customer","retail").unwrap();});
+    let csv="source_id,code,amount,debt_date\n00001,0007,100,2027-01-01";
+    let preview=json!({"kind":"customer_debts","csv":csv,"dryRun":true,"now":30});
+    let before=snapshot(&f);let mut changes=0;f.db(|c|changes=c.total_changes());
+    let report=f.invoke("import_legacy_csv",preview.clone()).unwrap();assert_eq!(report["accepted_rows"],1);assert_eq!(report["imported_rows"],0);assert_eq!(snapshot(&f),before);f.db(|c|assert_eq!(c.total_changes(),changes));
+    let mut actual=preview.clone();actual["dryRun"]=json!(false);
+    assert_eq!(write(&f,"import_legacy_csv","FAKE-B002-IMPORT-FIRST",actual.clone()).unwrap()["imported_rows"],1);
+    // New deliberate intent, same opaque source; no additional opening or debt.
+    actual["now"]=json!(40);
+    let retry=write(&f,"import_legacy_csv","FAKE-B002-IMPORT-RETRY",actual).unwrap();assert_eq!(retry["imported_rows"],0);assert_eq!(retry["skipped_rows"],1);
+    f.db(|c|{let rows=c.query_row("SELECT COUNT(*),SUM(amount),MIN(source_id) FROM customer_opening_entries WHERE source_id='00001'",[],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?))).unwrap();assert_eq!(rows,(1,100,"00001".into()));});
+    let before=snapshot(&f);f.db(|c|changes=c.total_changes());
+    let conflict=f.invoke("import_legacy_csv",json!({"kind":"customer_debts","csv":csv.replace(",100,",",200,"),"dryRun":true,"now":50})).unwrap();assert_eq!(conflict["errors"].as_array().unwrap().len(),1);assert_eq!(snapshot(&f),before);f.db(|c|assert_eq!(c.total_changes(),changes));
+}

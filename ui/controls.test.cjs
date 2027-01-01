@@ -50,7 +50,7 @@ test('narrow forms collapse to one shrinkable column and long selectors get a fu
 test('selected long text is readable and programmatic selection updates its hint safely',()=>{
   const u=fixture();
   const note={classList:{contains:()=>true}};
-  u.context.select={selectedOptions:[{textContent:'WALK-IN · Khách lẻ văn bản giả để kiểm tra'}],nextElementSibling:note};
+  u.context.select={selectedOptions:[{textContent:'WALK-IN · Khách lẻ văn bản giả để kiểm tra'}],nextElementSibling:note,closest:()=>({querySelector:()=>note})};
   run(u,'updateSelectValue(select)');
   assert.equal(note.textContent,u.context.select.title);assert.equal(note.hidden,false);
   u.context.select.selectedOptions=[{textContent:'Ngắn'}];run(u,'updateSelectValue(select)');
@@ -122,7 +122,7 @@ test('typing during a file read preserves new text and unlocks preview when that
   u.get('#import-form [name=csv]').value='new invented CSV';
   u.get('#import-form').listeners.input();finish('old invented CSV');await pending;
   assert.equal(u.get('#import-form [name=csv]').value,'new invented CSV');
-  assert.equal(u.get('#import-form button').disabled,false);
+  assert.equal(u.get('#import-preview').disabled,false);
   assert.equal(u.get('#import-retry').disabled,true);
 });
 test('a newer file read owns preview availability and wins over a delayed older file',async()=>{
@@ -131,10 +131,10 @@ test('a newer file read owns preview availability and wins over a delayed older 
   const old=handler({currentTarget:{files:[{text:()=>new Promise(r=>{first=r;})}]}});
   const current=handler({currentTarget:{files:[{text:()=>new Promise(r=>{last=r;})}]}});
   first('old invented CSV');await old;
-  assert.equal(u.get('#import-form button').disabled,true);
+  assert.equal(u.get('#import-preview').disabled,true);
   last('current invented CSV');await current;
   assert.equal(u.get('#import-form [name=csv]').value,'current invented CSV');
-  assert.equal(u.get('#import-form button').disabled,false);
+  assert.equal(u.get('#import-preview').disabled,false);
   assert.equal(u.calls.length,0);
 });
 test('machine status is always visible in the final workspace row, with clear warnings',()=>{

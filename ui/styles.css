@@ -366,3 +366,24 @@ button.day-bar:hover, button.rank-item:hover { background:var(--canvas); filter:
 .module-screen {container-type:inline-size;}
 .catalog-app .local-date input[type=text]{text-align:left;}
 .catalog-app .work-tabs button {font-weight:600;}
+
+/* Three shared tracks: labels, controls/actions, then any wrapping help. */
+.catalog-app form, #auth-form { align-items:start; }
+.catalog-app form > label:not(:has(input[type=hidden])),
+.catalog-app form > .form-field, #auth-form > label {
+  display:grid; grid-template-rows:subgrid; grid-row:span 3; align-self:stretch; row-gap:8px;
+}
+.field-label { grid-row:1; align-self:start; overflow-wrap:anywhere; }
+.catalog-app form > label > :is(input,select,textarea,.local-date,.field-control), .form-field > .file-picker {grid-row:2; align-self:start;}
+.field-help {grid-row:3; min-width:0; font-size:12px; font-weight:400; line-height:1.5; color:var(--muted); overflow-wrap:anywhere;}
+.field-help small {display:block;}
+.form-action {display:grid;grid-row:span 3;grid-template-rows:subgrid;row-gap:8px;}
+.form-action > button {grid-row:2;align-self:start;width:100%;min-height:44px;}
+.catalog-app .checkbox-control {display:flex;align-items:center;gap:8px;min-height:44px;font-weight:600;}
+.catalog-app form > label:has(input[type=checkbox]) {min-height:0;}
+.catalog-app form :is(input:not([type=checkbox]):not([type=hidden]),select):not(.local-date input:is([type=date],[type=datetime-local])) {height:44px;}
+.catalog-app form textarea {height:auto;}
+#import-form .form-action {grid-column:1/-1;}
+.file-picker {position:relative;min-width:0;}
+.file-picker button {height:44px;width:100%;}
+.file-picker:focus-within {outline:3px solid var(--teal);outline-offset:2px;border-radius:8px;}

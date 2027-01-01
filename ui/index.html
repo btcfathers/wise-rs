@@ -455,9 +455,9 @@
               <h2>Nhập dữ liệu từ CSV và thử lại dòng lỗi</h2>
               <form id="import-form">
                 <label>Loại <select name="kind"><option value="customer_debts">Nợ khách hàng</option><option value="supplier_debts">Nợ nhà cung cấp</option><option value="products">Mặt hàng</option><option value="customers">Khách hàng</option><option value="suppliers">Nhà cung cấp</option></select></label>
-                <label>Chọn tệp CSV từ máy<input id="import-file" type="file" accept=".csv,text/csv"></label>
+                <div class="form-field"><label for="import-file" class="field-label">Chọn tệp CSV từ máy</label><div class="file-picker"><input id="import-file" hidden type="file" accept=".csv,text/csv" aria-describedby="import-filename"><button id="import-choose" type="button" aria-controls="import-file" aria-label="Chọn tệp CSV từ máy" aria-describedby="import-filename">Chọn tệp</button></div><span id="import-filename" class="field-help" role="status">Chưa chọn tệp</span></div>
                 <label>Nội dung CSV có hàng tên cột <textarea name="csv" rows="6" required></textarea></label>
-                <button>Xem trước, kiểm tra từng dòng</button>
+                <button id="import-preview" type="submit">Xem trước, kiểm tra từng dòng</button>
               </form>
               <button id="import-retry" type="button" disabled>Ghi / thử lại dòng lỗi đã xem trước</button>
               <div id="import-result" class="catalog-list" aria-live="polite"></div>

@@ -1182,7 +1182,7 @@ document.querySelector("#import-file").addEventListener("change",async event=>{c
   if(!file)return;
   invalidateImport();
   const revision=importRevision, epoch=statusEpoch, read=++importFileRead;
-  const button=document.querySelector("#import-form button");
+  const button=document.querySelector("#import-preview");
   button.disabled=true;
   try {
     const csv=await file.text();
@@ -1199,10 +1199,10 @@ document.querySelector("#import-file").addEventListener("change",async event=>{c
 function renderImport(r){document.querySelector("#import-result").innerHTML=`<p>${r.dry_run?"Xem trước, chưa ghi":"Kết quả ghi / thử lại"} · Dòng hợp lệ: ${r.accepted_rows} · Đã ghi lần này: ${r.imported_rows} · Bỏ qua: ${r.skipped_rows} · Lỗi: ${r.errors.length}</p>`+r.errors.map(e=>`<article class="error">Dòng ${e.row}: ${esc(userMessage(e.message))}</article>`).join("");}
 document.querySelector("#import-form").addEventListener("submit",async event=>{const submittedForm=event.currentTarget;
   event.preventDefault();
-  if(document.querySelector("#import-form button").disabled)return;
+  if(document.querySelector("#import-preview").disabled)return;
   invalidateImport();
   const revision=importRevision;
-  document.querySelector("#import-form button").disabled=true;
+  document.querySelector("#import-preview").disabled=true;
   try {
     const form=new FormData(submittedForm),data={kind:form.get("kind"),csv:form.get("csv")};
     const result=await call("import_legacy_csv",{...data,dryRun:true,now:Math.floor(Date.now()/1000)});
@@ -1211,7 +1211,7 @@ document.querySelector("#import-form").addEventListener("submit",async event=>{c
     reviewedImport=data;
     document.querySelector("#import-retry").disabled=false;
   } catch(error) {if(revision===importRevision)showError(error);}
-  finally{document.querySelector("#import-form button").disabled=false;}
+  finally{document.querySelector("#import-preview").disabled=false;}
 });
 onWrite(document.querySelector("#import-retry"),"click",async()=>{
   if(!reviewedImport || (importFirstResult && !importFirstResult.errors.length))return;
@@ -1324,7 +1324,7 @@ for(const [id,command] of [["#backup-status","backup_status"],["#backup-now","ba
 
 // A native select cannot wrap its selected option. Show long labels in normal flow.
 function updateSelectValue(select) {
-  const note=select.nextElementSibling;
+  const note=select.closest("label")?.querySelector(".select-value")||select.nextElementSibling;
   if(!note?.classList.contains("select-value"))return;
   const text=select.selectedOptions[0]?.textContent.trim()||"";
   select.title=text;
@@ -1487,3 +1487,34 @@ if(typeof HTMLInputElement!=="undefined"){
   });
   document.addEventListener("keydown",e=>{if(account?.open && e.key==="Escape"){account.open=false;account.querySelector("summary").focus();}});
 }
+
+// Shared label/control/help tracks keep every field in a visual row aligned.
+function installFormRows(form){
+  for(const label of form.querySelectorAll(":scope > label")){
+    if(label.hidden || label.querySelector("input[type=hidden]"))continue;
+    const heading=document.createElement("span"),help=document.createElement("span");
+    heading.className="field-label";help.className="field-help";
+    const control=[...label.children].find(el=>el.matches("input,select,textarea,.local-date"));
+    if(!control)continue;
+    if(control.matches("[type=checkbox]")){
+      const box=document.createElement("span");box.className="field-control checkbox-control";
+      box.append(...label.childNodes);label.append(heading,box,help);
+    }else{
+      let past=false;
+      for(const node of [...label.childNodes]){
+        if(node===control){past=true;continue;}
+        (past?help:heading).append(node);
+      }
+      label.prepend(heading);label.append(help);
+    }
+  }
+  for(const button of form.querySelectorAll(":scope > button")){
+    const box=document.createElement("span");box.className="form-action";
+    button.before(box);box.append(button);
+  }
+}
+if(typeof HTMLInputElement!=="undefined")document.querySelectorAll("form").forEach(installFormRows);
+document.querySelector("#import-choose").addEventListener("click",()=>document.querySelector("#import-file").click());
+document.querySelector("#import-file").addEventListener("input",()=>{
+  document.querySelector("#import-filename").textContent=document.querySelector("#import-file").files?.[0]?.name||"Chưa chọn tệp";
+});

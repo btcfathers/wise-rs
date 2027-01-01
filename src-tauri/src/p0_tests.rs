@@ -124,7 +124,7 @@ replay!(p0_loan_draw,"post_loan",json!({"entry":{"contract":"FAKE-L","reference"
 #[test] fn p0_concurrent_sqlite_connections_share_one_commit(){
     let f=Fixture::new();seed(&f);let path=f.dir.0.join("fixture.sqlite3");let barrier=std::sync::Arc::new(std::sync::Barrier::new(2));
     let handles=(0..2).map(|_|{let path=path.clone();let barrier=barrier.clone();std::thread::spawn(move||{
-        let db=open_database(path).unwrap();barrier.wait();crate::write_intent::execute(&db,"FAKE-CONCURRENT-INTENT","create_expense",&expense_args(),|c|sync::create_expense_and_enqueue(c,ledgers::ExpenseInput{expense_type:"fuel".into(),expense_time:30,amount:100,memo:"Invented".into()})).unwrap()
+        let db=open_database(path).unwrap();barrier.wait();crate::write_intent::execute(&db,"FAKE-CONCURRENT-INTENT",&crate::write_intent::current_scope(&db).unwrap(),"create_expense",&expense_args(),|c|sync::create_expense_and_enqueue(c,ledgers::ExpenseInput{expense_type:"fuel".into(),expense_time:30,amount:100,memo:"Invented".into()})).unwrap()
     })}).collect::<Vec<_>>();let mut results=handles.into_iter().map(|h|h.join().unwrap());assert_eq!(results.next(),results.next());
     f.db(|c|{assert_eq!(c.query_row::<i64,_,_>("SELECT COUNT(*) FROM expenses",[],|r|r.get(0)).unwrap(),1);assert_eq!(c.query_row::<i64,_,_>("SELECT COUNT(*) FROM expense_entries",[],|r|r.get(0)).unwrap(),1);});
 }
@@ -142,3 +142,6 @@ replay!(p0_loan_draw,"post_loan",json!({"entry":{"contract":"FAKE-L","reference"
     }
     server.db(|c|{for (table,count) in [("expenses",2),("expense_entries",2),("customer_payments",2),("supplier_payments",2),("transfers",2),("sales",3),("purchases",3)]{assert_eq!(c.query_row::<i64,_,_>(&format!("SELECT COUNT(*) FROM {table}"),[],|r|r.get(0)).unwrap(),count,"{table}");}});
 }
+
+#[path="v12_holds_tests.rs"]
+mod v12_holds_tests;

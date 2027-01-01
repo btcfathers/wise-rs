@@ -146,6 +146,7 @@ fn add_session_identity(db: &Connection) -> rusqlite::Result<()> {
 /// UI state exposes identities only, never hashes or salts. Restore lock takes priority.
 #[derive(Debug, Serialize)]
 pub struct AuthStatus {
+    pub write_scope: Option<String>,
     pub setup_required: bool,
     pub needs_login: bool,
     pub actor: Option<Actor>,
@@ -165,6 +166,7 @@ pub fn auth_status(db: &Connection) -> rusqlite::Result<AuthStatus> {
     let setup_required = !needs_login && setup_required(db)?;
     let profile = actor_without_session(db).optional()?;
     Ok(AuthStatus {
+        write_scope: crate::write_intent::current_scope(db).ok(),
         setup_required,
         needs_login,
         actor: current_actor(db).ok(),
@@ -174,6 +176,11 @@ pub fn auth_status(db: &Connection) -> rusqlite::Result<AuthStatus> {
 
 pub fn current_actor(db: &Connection) -> rusqlite::Result<Actor> {
     migrate(db)?;
+    authenticated_actor(db)
+}
+
+/// Authentication without schema changes, for strictly read-only command paths.
+pub(crate) fn authenticated_actor(db: &Connection) -> rusqlite::Result<Actor> {
     require_session(db)?;
     actor_without_session(db).optional()?.ok_or_else(|| invalid("Hãy đăng nhập bằng hồ sơ hiện tại."))
 }
@@ -243,6 +250,7 @@ fn set_pin_for_user(db: &Connection, user_id: i64, pin: &str) -> rusqlite::Resul
 fn select_actor(db: &Connection, id: i64) -> rusqlite::Result<Actor> {
     db.execute("INSERT INTO current_user(user_id,app_user_id) VALUES(1,?1) ON CONFLICT(user_id) DO UPDATE SET app_user_id=excluded.app_user_id", [id])?;
     db.execute("UPDATE local_session SET needs_login=0,authenticated_user_id=?1 WHERE id=1", [id])?;
+    if db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='write_context')",[],|r|r.get::<_,bool>(0))? { db.execute("UPDATE write_context SET session=lower(hex(randomblob(16))) WHERE id=1",[])?; }
     current_actor(db)
 }
 
@@ -397,9 +405,9 @@ pub(crate) fn correct_document(db:&Connection,kind:&str,id:i64,time:i64,replacem
     let tx=crate::write_intent::scope(db)?;
     let actor=current_actor(&tx)?;
     if actor.role==ACCOUNTANT {
-        request_correction_tx(&tx,kind,id,time,replacement.as_ref(),"Kế toán yêu cầu sửa/hủy")?;
+        let request_id=request_correction_tx(&tx,kind,id,time,replacement.as_ref(),"Kế toán yêu cầu sửa/hủy")?;
         tx.commit()?;
-        return Err(invalid("Đã gửi yêu cầu sửa/hủy; chờ Giám đốc duyệt."));
+        return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(crate::write_intent::PendingApproval { request_id })));
     }
     require_director_tx(&tx)?;
     let original=guard_correction_tx(&tx,kind,id,time)?;

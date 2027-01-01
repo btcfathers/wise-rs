@@ -59,16 +59,20 @@ final class LayoutCheck: NSObject, WKNavigationDelegate {
             const content=document.querySelector('.module-content').getBoundingClientRect();
             const footer=document.querySelector('.device-info').getBoundingClientRect();
             if(content.bottom>footer.top+1 || footer.bottom>innerHeight+1)failures.push(name+': footer overlap');
-            if(name==='system') {
+            if(name==='system · Nhập CSV') {
               const button=document.querySelector('#import-form button');
               const text=document.createRange();text.selectNodeContents(button);
               if(text.getClientRects().length!==1)failures.push('CSV preview text wraps');
             }
           };
+          let checks=0;
           for(const module of MODULES) {
             catalogApp.hidden=true;showModule(module);catalogApp.hidden=false;
             if(module==='debt')document.querySelector('#loan-form').hidden=false;
-            check(module);
+            const screen=document.querySelector('#module-'+module);
+            const names=[...new Set([...screen.querySelectorAll('[data-pane]')].map(p=>p.dataset.pane))];
+            if(names.length)for(const pane of names){screen.activatePane(pane);check(module+' · '+pane);checks++;}
+            else {check(module);checks++;}
           }
           const footer=document.querySelector('.device-info');
           footer.open=true;check('status open');footer.open=false;
@@ -79,7 +83,7 @@ final class LayoutCheck: NSObject, WKNavigationDelegate {
           if(document.documentElement.scrollWidth>innerWidth+1)failures.push('auth overflow');
           document.querySelector('#auth-panel').hidden=true;
           document.querySelector('#role-picker').hidden=false;
-          return JSON.stringify(failures);
+          return JSON.stringify({failures,checks:checks+3});
         })()
         """#.replacingOccurrences(of: "MODULES", with: String(data: try! JSONSerialization.data(withJSONObject: modules), encoding: .utf8)!)
         // callAsyncJavaScript awaits the promise before returning its result.
@@ -87,11 +91,13 @@ final class LayoutCheck: NSObject, WKNavigationDelegate {
             switch result {
             case .success(let value):
                 let errors = (value as? String).flatMap { $0.data(using: .utf8) }
-                    .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String] } ?? ["Invalid result"]
-                self.checked += self.modules.count + 3
-                self.failures += errors.count
-                print("\(width)x\(height): \(errors.isEmpty ? "PASS" : "FAIL")")
-                for error in errors { print(error) }
+                    .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String:Any] } ?? [:]
+                let count=errors["checks"] as? Int ?? 0
+                let failures=errors["failures"] as? [String] ?? ["Invalid result"]
+                self.checked += count
+                self.failures += failures.count
+                print("\(width)x\(height): \(failures.isEmpty ? "PASS" : "FAIL")")
+                for error in failures { print(error) }
             case .failure:
                 self.failures += 1
                 print("\(width)x\(height): FAIL JavaScript execution")

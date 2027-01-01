@@ -12,6 +12,7 @@ struct Fixture {
     view: tauri::WebviewWindow<MockRuntime>,
     app: tauri::App<MockRuntime>,
     dir: TempDir,
+    intent_scopes: Mutex<std::collections::HashMap<String,String>>,
 }
 
 impl Fixture {
@@ -26,12 +27,18 @@ impl Fixture {
             .invoke_handler(command_handler())
             .build(mock_context(noop_assets())).unwrap();
         let view = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
-        Self { view, app, dir }
+        Self { view, app, dir, intent_scopes:Mutex::new(Default::default()) }
     }
 
     fn invoke(&self, command: &str, mut args: Value) -> Result<Value, Value> {
         static INTENT:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
         if args.get("intentId").is_none(){args["intentId"]=json!(format!("FAKE-IPC-INTENT-{:08}",INTENT.fetch_add(1,std::sync::atomic::Ordering::Relaxed)));}
+        if args.get("intentScope").is_none() {
+            let id=args["intentId"].as_str().unwrap().to_string();
+            let mut scopes=self.intent_scopes.lock().unwrap();
+            let mut current=String::new(); self.db(|c|current=write_intent::current_scope(c).unwrap_or_default());
+            args["intentScope"]=json!(scopes.entry(id).or_insert(current));
+        }
         tauri::test::get_ipc_response(&self.view, InvokeRequest {
             cmd: command.into(), callback: tauri::ipc::CallbackFn(0), error: tauri::ipc::CallbackFn(1),
             url: if cfg!(windows) { "http://tauri.localhost" } else { "tauri://localhost" }.parse().unwrap(),

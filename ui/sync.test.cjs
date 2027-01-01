@@ -28,6 +28,7 @@ function ui(syncStatus, syncError, onCommand) {
     } } } },
   });
   vm.runInContext(fs.readFileSync(`${__dirname}/app.js`, 'utf8'), context);
+  vm.runInContext('writeScope="FAKE-SCOPE"',context);
   return { context, get: s => document.querySelector(s) };
 }
 

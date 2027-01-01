@@ -137,11 +137,14 @@ test('a newer file read owns preview availability and wins over a delayed older 
   assert.equal(u.get('#import-form button').disabled,false);
   assert.equal(u.calls.length,0);
 });
-test('machine status is last in workspace, small, bottom right and in its own non-overlay row',()=>{
-  assert.match(html,/<\/div>\s*<details class="device-info">[\s\S]*?<\/details>\s*<\/div>\s*<\/main>/);
+test('machine status is always visible in the final workspace row, with clear warnings',()=>{
+  assert.match(html,/<\/div>\s*<footer class="device-info" aria-label="Trạng thái trên máy này">[\s\S]*?<\/footer>\s*<\/div>\s*<\/main>/);
+  assert.doesNotMatch(html,/<details class="device-info"/);
   assert.match(rule('.workspace'),/grid-template-rows:\s*auto minmax\(0,\s*1fr\) auto/);
   const device=rule('.device-info');
-  assert.match(device,/font-size:\s*11px/);
+  assert.match(device,/font-size:\s*60%/);
+  assert.match(rule(".device-info .attention"),/font-size:\s*12px/);
+  assert.match(rule(".sidebar-note"),/font-size:\s*60%/);
   assert.match(device,/justify-self:\s*end/);
   assert.match(device,/max-height:/);
   assert.match(device,/overflow-y:\s*auto/);

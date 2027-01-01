@@ -65,7 +65,7 @@
           <button type="button" data-module="reports" aria-controls="module-reports" aria-current="false">Báo cáo<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 3v16q0 2 2 2h16 M8 16v-5 M13 16V5 M18 16V8"/></svg></button>
           <button type="button" data-module="system" aria-controls="module-system" aria-current="false">Hệ thống<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 6h4m4 0h10 M3 12h11m4 0h3 M3 18h5m4 0h9 M11 6a2 2 0 1 1-4 0 2 2 0 1 1 4 0 M18 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0 M12 18a2 2 0 1 1-4 0 2 2 0 1 1 4 0"/></svg></button>
         </nav>
-        <p class="sidebar-note">Làm việc trên máy này,<br>tiếp tục bán hàng khi mất mạng.</p>
+        <p class="sidebar-note">Làm việc trên máy này, tiếp tục bán hàng khi mất mạng.</p>
       </aside>
       <div class="workspace">
         <header id="app-topbar" class="app-topbar">
@@ -73,14 +73,15 @@
             <p class="eyebrow">KHÔNG GIAN LÀM VIỆC</p>
             <h1 id="screen-title">Tổng quan</h1>
           </div>
-          <div class="session">
-            <p id="actor-summary"></p>
-            <p id="topbar-sync" role="status">Chưa có trạng thái đồng bộ.</p>
-          </div>
-          <div class="topbar-actions">
-            <button id="switch-user" type="button" class="secondary">Đăng nhập / đổi hồ sơ</button>
-            <button id="role-back" class="secondary" type="button">Đổi vai trò</button>
-          </div>
+          <details class="account">
+            <summary><span id="account-name">Tài khoản</span></summary>
+            <div class="topbar-actions">
+              <p id="actor-summary"></p>
+              <span id="topbar-sync" role="status">Chưa có trạng thái đồng bộ.</span>
+              <button id="switch-user" type="button" class="secondary">Đổi hồ sơ</button>
+              <button id="role-back" class="secondary" type="button">Đổi vai trò máy</button>
+            </div>
+          </details>
         </header>
         <div id="module-content" class="module-content">
           <p id="catalog-status" aria-live="polite"></p>
@@ -120,7 +121,7 @@
           </div>
           <div id="module-sales" class="module-screen" data-module-screen="sales" aria-label="Bán hàng" hidden>
             <div id="sales-section">
-              <section class="card">
+              <section class="card" data-pane="Lập phiếu">
                 <h2>Lập phiếu bán</h2>
                 <form id="sale-line-form" class="product-form">
                   <label>Khách <select name="customer" required></select></label>
@@ -140,7 +141,7 @@
                   <button id="cancel-sale-edit" class="secondary" type="button" hidden>Bỏ sửa</button>
                 </form>
               </section>
-              <section class="card">
+              <section class="card" data-pane="Hóa đơn">
                 <h2>Hóa đơn đã ghi</h2>
                 <label>Tìm hóa đơn theo mã BH<input id="invoice-search" type="search" placeholder="BH-…"></label>
                 <button id="invoice-reload" type="button">Tải lại danh sách hóa đơn</button>
@@ -154,10 +155,9 @@
                 </section>
                 <p>Danh sách trên máy này. Tra cứu hóa đơn máy khác tại máy chủ sau đồng bộ. In lại không ghi thêm giao dịch.</p>
               </section>
-              <section class="card">
+              <section class="card" data-pane="Khách hàng">
                 <h2>Khách hàng</h2>
                 <form id="customer-form">
-                  <h3>Khách hàng</h3>
                   <label>Mã khách hàng<input name="code" placeholder="Mã khách đại lý"></label>
                   <label>Tên khách hàng<input name="name" placeholder="Tên khách hàng"></label>
                   <label>Loại khách hàng<select name="kind"><option value="dealer">Đại lý</option><option value="retail">Khách lẻ</option></select></label>
@@ -165,7 +165,7 @@
                 </form>
                 <div id="customers" class="catalog-list"></div>
               </section>
-              <section class="card">
+              <section class="card" data-pane="Bảng giá">
                 <h2>Bảng giá ba bậc</h2>
                 <form id="price-form">
                   <h3>Bảng giá mặt hàng</h3>
@@ -176,7 +176,7 @@
                   <button>Lưu ba bậc giá</button>
                 </form>
               </section>
-              <section class="card">
+              <section class="card" data-pane="Bảo hành">
                 <h2>Số sê-ri sau bán và bảo hành</h2>
                 <form id="serial-sale-form" class="product-form">
                   <label>Số sê-ri<input name="serial" required placeholder="Số sê-ri"></label>
@@ -191,7 +191,7 @@
                 <div id="serial-result" class="catalog-list"></div>
                 <p>Số sê-ri chỉ được lưu trên máy đã ghi nhận, chưa chia sẻ sang máy khác. Tra cứu và đối chiếu tại máy đó.</p>
               </section>
-              <section class="card">
+              <section class="card" data-pane="Trả hàng">
                 <h2>Khách trả hàng / hàng thừa công trình</h2>
                 <form id="return-form" class="product-form">
                   <label>Loại hàng trả<select name="kind"><option value="customer">Khách trả</option><option value="surplus">Hàng thừa công trình</option></select></label>
@@ -207,12 +207,12 @@
             </div>
           </div>
           <div id="module-inventory" class="module-screen" data-module-screen="inventory" aria-label="Kho" hidden>
-            <section class="card">
+            <section class="card" data-pane="Mặt hàng">
               <h2>Tìm mặt hàng</h2>
               <label>Mã, tên, quy cách hoặc mã vạch<input id="product-search" type="search" placeholder="Ví dụ: phi 21"></label>
               <div id="search-results" class="catalog-list"></div>
             </section>
-            <section class="card">
+            <section class="card" data-pane="Kho và nhóm">
               <h2>Kho</h2>
               <form id="warehouse-form">
                 <label hidden>Mã định danh nội bộ<input name="id" type="hidden"></label>
@@ -223,7 +223,7 @@
               </form>
               <div id="warehouses" class="catalog-list"></div>
             </section>
-            <section class="card">
+            <section class="card" data-pane="Kho và nhóm">
               <h2>Nhóm hàng</h2>
               <form id="group-form">
                 <label hidden>Mã định danh nội bộ<input name="id" type="hidden"></label>
@@ -234,7 +234,7 @@
               </form>
               <div id="groups" class="catalog-list"></div>
             </section>
-            <section class="card">
+            <section class="card" data-pane="Mặt hàng">
               <h2>Mặt hàng</h2>
               <form id="product-form" class="product-form">
                 <label hidden>Mã định danh nội bộ<input name="id" type="hidden"></label>
@@ -250,7 +250,7 @@
               </form>
               <div id="products" class="catalog-list"></div>
             </section>
-            <section class="card">
+            <section class="card" data-pane="Quy đổi">
               <h2>Đơn vị quy đổi</h2>
               <form id="unit-form">
                 <label>Mặt hàng<select name="product" required><option value="">Chọn mặt hàng</option></select></label>
@@ -262,7 +262,7 @@
               <div id="units" class="catalog-list"></div>
               <p>Ví dụ: 1 cuộn bằng 100 mét thì nhập 100 đơn vị gốc và 1 đơn vị cần quy đổi. Số lượng có tối đa 3 chữ số thập phân.</p>
             </section>
-            <section class="card" id="transfers-returns">
+            <section class="card" data-pane="Chuyển kho" id="transfers-returns">
               <h2>Chuyển kho</h2>
               <form id="transfer-form" class="product-form">
                 <label>Mặt hàng<select name="product" required><option value="">Mặt hàng</option></select></label>
@@ -274,7 +274,7 @@
               </form>
               <div id="transfers" class="catalog-list"></div>
             </section>
-            <section class="card">
+            <section class="card" data-pane="Sê-ri">
               <h2>Số sê-ri nhập kho</h2>
               <form id="serial-intake-form" class="product-form">
                 <label>Số sê-ri<input name="serial" required placeholder="Số sê-ri"></label>
@@ -283,13 +283,13 @@
                 <button>Ghi số sê-ri nhập kho</button>
               </form>
             </section>
-            <section class="card">
+            <section class="card" data-pane="Tồn âm">
               <h2>Tồn âm chi tiết</h2>
               <div id="negative-stock-list" class="catalog-list"></div>
             </section>
           </div>
           <div id="module-purchasing" class="module-screen" data-module-screen="purchasing" aria-label="Mua hàng" hidden>
-            <section class="card">
+            <section class="card" data-pane="Lập phiếu">
               <h2>Lập phiếu nhập</h2>
               <form id="purchase-line-form" class="product-form">
                 <label>Nhà cung cấp<select name="supplier" required><option value="">Chọn nhà cung cấp</option></select></label>
@@ -310,11 +310,11 @@
                 <button>Lưu phiếu nhập</button>
               </form>
             </section>
-            <section class="card">
+            <section class="card" data-pane="Phiếu nhập">
               <h2>Phiếu nhập đã ghi</h2>
               <div id="purchases" class="catalog-list"></div>
             </section>
-            <section class="card">
+            <section class="card" data-pane="Nhà cung cấp">
               <h2>Nhà cung cấp</h2>
               <form id="supplier-form">
                 <label>Mã nhà cung cấp<input name="code" required placeholder="Mã nhà cung cấp"></label>
@@ -325,7 +325,7 @@
             </section>
           </div>
           <div id="module-debt" class="module-screen" data-module-screen="debt" aria-label="Công nợ" hidden>
-            <section class="card" id="loan-center">
+            <section class="card" data-pane="Vay ngân hàng" id="loan-center">
               <h2>Vay ngân hàng</h2>
               <p>Ghi tại máy chủ hoặc máy độc lập, theo giờ Việt Nam. Mỗi lần giải ngân dùng một mã khoản vay. Nhập theo thứ tự thời gian.</p>
               <div id="loan-current" aria-live="polite"></div>
@@ -359,7 +359,7 @@
               <p id="loan-result" role="status"></p>
               <div id="loan-history"></div>
             </section>
-            <section class="card">
+            <section class="card" data-pane="Tuổi nợ">
               <h2>Tuổi nợ theo mốc ngày</h2>
               <form id="ageing-form">
                 <label>Đối tượng <select name="kind"><option value="customer">Khách hàng</option><option value="supplier">Nhà cung cấp</option></select></label>
@@ -368,13 +368,13 @@
               </form>
               <div id="ageing-result" class="catalog-list" aria-live="polite"></div>
             </section>
-            <section class="card" id="sync-debt-panel">
+            <section class="card" data-pane="Nhà cung cấp" id="sync-debt-panel">
               <h2>Công nợ nhà cung cấp</h2>
               <div id="sync-supplier-list" class="catalog-list"></div>
               <h3>Tiền nhà cung cấp phải hoàn</h3>
               <div id="sync-refund-list" class="catalog-list" aria-live="polite"></div>
             </section>
-            <section class="card">
+            <section class="card" data-pane="Thu khách">
               <h2>Thu tiền khách hàng</h2>
               <p>Mỗi phiếu gắn với một chứng từ đã ghi trên máy này. Không dùng cho nợ đầu kỳ. Số tiền không được vượt quá số nợ còn lại; công nợ máy trạm có thể còn tạm tính.</p>
               <form id="customer-payment-form">
@@ -384,7 +384,7 @@
                 <button>Ghi phiếu thu</button>
               </form>
             </section>
-            <section class="card">
+            <section class="card" data-pane="Trả nhà cung cấp">
               <h2>Trả tiền nhà cung cấp</h2>
               <p>Mỗi phiếu gắn với một chứng từ đã ghi trên máy này. Không dùng cho nợ đầu kỳ. Số tiền không được vượt quá số nợ còn lại; công nợ máy trạm có thể còn tạm tính.</p>
               <form id="supplier-payment-form">
@@ -396,13 +396,13 @@
             </section>
           </div>
           <div id="module-expenses" class="module-screen" data-module-screen="expenses" aria-label="Chi phí" hidden>
-            <section class="card">
+            <section class="card" data-pane="Lãi vay">
               <h2>Chi phí tài chính · Lãi vay</h2>
               <div id="interest-summary" aria-live="polite"></div>
               <p>Ghi lãi tại Công nợ → Vay ngân hàng. Không nhập lại vào Hoạt động khác.</p>
-              <button type="button" data-open-module="debt">Mở sổ vay</button>
+              <button type="button" data-open-module="debt" data-tab-target="Vay ngân hàng">Mở sổ vay</button>
             </section>
-            <section class="card">
+            <section class="card" data-pane="Ghi chi phí">
               <h2>Ghi chi phí kỳ</h2>
               <p>Thuê kho, xăng dầu, lương và chi phí hoạt động. Cước nhập hàng ghi tại Mua hàng để phân bổ giá vốn.</p>
               <form id="expense-form">
@@ -436,7 +436,7 @@
             </section>
           </div>
           <div id="module-system" class="module-screen" data-module-screen="system" aria-label="Hệ thống" hidden>
-            <section class="card">
+            <section class="card" data-pane="Đồng bộ">
               <h2>Kết nối và đồng bộ</h2>
               <p id="sync-server-status" aria-live="polite">Chưa mở máy chủ đồng bộ.</p>
               <label>Địa chỉ máy chủ trong mạng nội bộ an toàn (địa chỉ:cổng)<input id="sync-server-addr" placeholder="Địa chỉ và cổng do người quản lý cung cấp"></label>
@@ -444,12 +444,12 @@
               <button id="sync-serve" type="button">Mở máy chủ đồng bộ</button>
               <p id="system-sync-summary">Chưa có trạng thái đồng bộ.</p>
             </section>
-            <section class="card">
+            <section class="card" data-pane="Khóa kỳ">
               <h2>Khóa kỳ</h2>
               <button id="period-refresh" type="button">Xem trạng thái khóa kỳ</button>
               <div id="period-list" class="catalog-list" aria-live="polite"></div>
             </section>
-            <section class="card">
+            <section class="card" data-pane="Nhập CSV">
               <h2>Nhập dữ liệu từ CSV và thử lại dòng lỗi</h2>
               <form id="import-form">
                 <label>Loại <select name="kind"><option value="customer_debts">Nợ khách hàng</option><option value="supplier_debts">Nợ nhà cung cấp</option><option value="products">Mặt hàng</option><option value="customers">Khách hàng</option><option value="suppliers">Nhà cung cấp</option></select></label>
@@ -461,12 +461,12 @@
               <div id="import-result" class="catalog-list" aria-live="polite"></div>
               <p>Xem trước và kiểm tra từng dòng trước khi ghi. Với công nợ, bốn cột lần lượt là mã nguồn, mã khách hoặc mã nhà cung cấp, số tiền và ngày phát sinh. Giữ nguyên tên cột theo mẫu CSV; giữ nguyên mã nguồn của từng khoản nợ khi thử lại để tránh ghi trùng. Ngày dạng năm-tháng-ngày, ví dụ 2027-01-01; số tiền là số nguyên đồng lớn hơn 0. Chưa hỗ trợ nhập trực tiếp tệp Excel; hãy xuất sang CSV đúng mẫu trước khi chọn tệp.</p>
             </section>
-            <section class="card">
+            <section class="card" data-pane="Nhật ký">
               <h2>Nhật ký hoạt động</h2>
               <button id="audit-refresh" type="button">Đọc nhật ký</button>
               <div id="audit-list" class="catalog-list" aria-live="polite"></div>
             </section>
-            <section class="card">
+            <section class="card" data-pane="In hóa đơn">
               <h2>Cấu hình in hóa đơn</h2>
               <form id="invoice-store-form">
                 <label>Tên cửa hàng <input name="store"></label>
@@ -474,7 +474,7 @@
                 <button>Lưu cấu hình in trên máy này</button>
               </form>
             </section>
-            <section class="card">
+            <section class="card" data-pane="Sao lưu">
               <h2>Sao lưu</h2>
               <p>Chỉ Giám đốc được xem trạng thái và tạo bản sao lưu. Bản sao lưu được lưu vào thư mục đã chọn trước đó. Màn hình này chưa hỗ trợ khôi phục dữ liệu.</p>
               <button id="backup-status" type="button" class="secondary">Xem trạng thái sao lưu</button>
@@ -483,12 +483,12 @@
             </section>
           </div>
         </div>
-        <details class="device-info">
-          <summary>Trạng thái trên máy này</summary>
-          <p id="sync-summary">Đang đọc trạng thái đồng bộ…</p>
+        <footer class="device-info" aria-label="Trạng thái trên máy này">
+          <strong>Trạng thái trên máy này</strong>
+          <p id="sync-summary" role="status">Đang đọc trạng thái đồng bộ…</p>
           <p id="negative-stock-summary">Chưa có dữ liệu đối soát tồn âm.</p>
-          <p>Giá vốn và công nợ còn tạm tính khi chưa đối soát đủ với máy chủ. Lần đồng bộ trước không cho biết máy hiện còn kết nối hay không.</p>
-        </details>
+          <span>Giá vốn và công nợ tạm tính đến khi đối soát đủ. Lần đồng bộ trước không xác nhận kết nối hiện tại.</span>
+        </footer>
       </div>
     </main>
     <div id="import-first-result" aria-live="polite"></div><aside id="write-recovery" hidden aria-live="polite"><p id="write-result"></p><button type="button" id="write-lookup">Tra cứu kết quả</button><button type="button" id="write-retry">Thử lại cùng giao dịch</button><button type="button" id="write-edit">Sửa bản nháp (giữ mã)</button><button type="button" id="write-new">Giao dịch mới (đã kiểm tra kết quả)</button></aside>

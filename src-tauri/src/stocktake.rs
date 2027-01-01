@@ -175,7 +175,7 @@ fn import_debts(db: &Connection, kind: &str, csv: &str, rows: Vec<Vec<String>>, 
     let mut report = ImportReport { batch_key: batch_key.clone(), dry_run, total_rows: rows.len(), accepted_rows: 0, imported_rows: 0, skipped_rows: 0, already_imported: false, errors: Vec::new() };
     // Classify and insert in one transaction. Dry runs only read; the same
     // classifier reserves each first valid source for later rows in the file.
-    let mut tx = crate::write_intent::scope(db)?;
+    let mut tx = if dry_run {crate::write_intent::read_scope(db)?}else{crate::write_intent::scope(db)?};
     let mut seen = std::collections::HashMap::<String, (i64, i64, Option<i64>)>::new();
     let mut accepted = Vec::new();
     for (index, row) in rows.iter().enumerate() {

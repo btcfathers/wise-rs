@@ -115,6 +115,7 @@ fn table_exists(db: &Connection, name: &str) -> rusqlite::Result<bool> {
 }
 
 fn migrate_recovery(db: &Connection) -> rusqlite::Result<()> {
+    crate::write_intent::migrate(db)?;
     crate::governance::migrate(db)?;
     if table_exists(db, "warehouses")? {
         for migrate in [crate::catalog::migrate, crate::purchasing::migrate,
@@ -286,7 +287,7 @@ fn prepare_recovery(db: &Connection, source: &Connection) -> rusqlite::Result<Co
     // parent/child rows to be inserted without disabling any history trigger.
     candidate.execute_batch("PRAGMA foreign_keys=OFF;")?;
     for table in tables {
-        if matches!(table.as_str(), "current_user" | "local_session" | "sync_state" |
+        if matches!(table.as_str(), "current_user" | "local_session" | "sync_state" | "write_context" |
             "sync_pairing" | "sync_pull_rows" | "sync_pull_sessions" | "backup_settings" |
             "sync_negative_stock" | "sync_cost_adjustments" | "sync_server_stock" |
             "sync_stock_adjustments" | "sync_customer_adjustments" | "sync_supplier_adjustments" |
@@ -323,6 +324,7 @@ pub fn restore(db: &mut Connection, backup_path: &str, pre_restore_directory: Op
     candidate.execute("INSERT INTO backup_history(path,checksum_path,checksum,created_at,kind,verified) VALUES(?1,?2,?3,?4,?5,1)", params![pre.path,pre.checksum_path,pre.checksum,pre.created_at,pre.kind])?;
     crate::governance::audit(&candidate, "restore", "database", &source_path.to_string_lossy(), "{}")?;
     candidate.execute("UPDATE local_session SET needs_login=1 WHERE id=1", [])?;
+    if table_exists(&candidate,"write_context")? {candidate.execute("UPDATE write_context SET dataset=lower(hex(randomblob(16))),session=lower(hex(randomblob(16))) WHERE id=1",[])?;}
     let restore_result = (|| {
         Backup::new(&candidate, db)?.run_to_completion(128, Duration::from_millis(1), None)?;
         integrity_check(db)

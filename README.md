@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/wise-logo.svg" alt="WISE" width="246">
+</p>
+
 # WISE
 
 **Warehouse, Inventory, Sales, Expenses** — offline-first business management
@@ -25,9 +29,9 @@ Highlights:
 - Director/accountant roles, audit log, period closing, automatic backup
   and restore.
 
-Status: project skeleton. On first launch, choose a server or client role;
-the current selection screen is a stub. See [docs/SPEC.md](docs/SPEC.md) for
-the specification and [docs/TASKS.md](docs/TASKS.md) for the implementation
-plan.
+Status: the desktop app includes sales, inventory, purchasing, debt, reports,
+offline sync and backup tools. Setup and pairing are required before shared
+work. See [docs/SPEC.md](docs/SPEC.md) for the specification and
+[docs/TASKS.md](docs/TASKS.md) for the implementation plan.
 
 License: AGPL-3.0 (see [LICENSE](LICENSE)).

@@ -202,7 +202,103 @@ pub fn cancel_customer_payment(db:&mut Connection,id:i64)->rusqlite::Result<()>{
 pub fn cancel_supplier_payment(db:&mut Connection,id:i64)->rusqlite::Result<()>{crate::sync::cancel_supplier_payment_and_enqueue(db,id,crate::sync::unix_now())}
 pub fn cancel_expense(db:&mut Connection,id:i64)->rusqlite::Result<()>{crate::sync::cancel_expense_and_enqueue(db,id,crate::sync::unix_now())}
 fn bucket(days:i64)->usize{if days<=0{0}else if days<=30{1}else if days<=60{2}else if days<=90{3}else{4}}
-fn ageing(db:&Connection,customer:bool,id:i64,as_of:i64)->rusqlite::Result<Vec<AgeingBucket>>{let mut a=vec![0;5];let q=if customer{"SELECT s.document_time,COALESCE((SELECT SUM(amount) FROM customer_entries WHERE sale_id=s.id),0)+COALESCE((SELECT SUM(amount) FROM customer_payment_entries WHERE sale_id=s.id),0) FROM sales s WHERE s.customer_id=?1 AND s.status='posted'"}else{"SELECT p.document_time,COALESCE((SELECT SUM(amount) FROM supplier_entries WHERE purchase_id=p.id),0)+COALESCE((SELECT SUM(amount) FROM supplier_payment_entries WHERE purchase_id=p.id),0) FROM purchases p WHERE p.supplier_id=?1 AND p.status='posted'"};let mut st=db.prepare(q)?;for r in st.query_map([id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?)))?{let(t,v)=r?;if v>0{a[bucket((as_of-t).div_euclid(86_400))]+=v;}}for opening in opening_debts(db,customer,id)? { if opening.remaining>0 { let index=opening.debt_time.map(|t|bucket((as_of-t).div_euclid(86_400))).unwrap_or(0); a[index]+=opening.remaining; } }Ok(["chua_den_han","1-30","31-60","61-90","tren_90"].into_iter().zip(a).map(|(label,amount)|AgeingBucket{label:label.into(),amount}).collect())}
+// Payment entries do not store effective timestamps. Resolve reversals from the
+// existing local approval or applied sync cancellation, never from wall-clock
+// audit time or the payment's original date.
+fn payment_reversal_time(db: &Connection, kind: &str, id: i64, global: &str) -> rusqlite::Result<i64> {
+    let has_table = |name: &str| db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+        [name], |r| r.get::<_, bool>(0));
+    let mut time: Option<i64> = None;
+    if has_table("cancellation_requests")? {
+        time = db.query_row(
+            "SELECT MIN(decided_at) FROM cancellation_requests
+             WHERE document_type=?1 AND document_id=?2 AND status='approved' AND action='cancel'",
+            params![kind, id.to_string()], |r| r.get(0))?;
+    }
+    if has_table("sync_cancellations")? {
+        let synced: Option<i64> = db.query_row(
+            "SELECT MIN(document_time) FROM sync_cancellations
+             WHERE document_type=?1 AND original_global_id=?2 AND applied=1",
+            params![format!("{kind}_cancel"), global], |r| r.get(0))?;
+        time = time.into_iter().chain(synced).min();
+    }
+    time.ok_or_else(|| rusqlite::Error::InvalidParameterName(
+        "Không xác định được ngày hiệu lực bút toán đảo thu/trả cũ; chưa thể lập tuổi nợ lịch sử.".into()))
+}
+
+fn payments_as_of(db: &Connection, prefix: &str, link: &str, id: i64, as_of: i64) -> rusqlite::Result<i64> {
+    // Identifiers are supplied only by the fixed customer/supplier cases below.
+    let mut stmt = db.prepare(&format!(
+        "SELECT e.amount,e.kind,p.id,p.global_id,p.payment_time
+         FROM {prefix}_payment_entries e JOIN {prefix}_payments p ON p.id=e.payment_id
+         WHERE e.{link}=?1"))?;
+    let mut total = 0;
+    for row in stmt.query_map([id], |r| Ok((r.get::<_,i64>(0)?, r.get::<_,String>(1)?,
+        r.get::<_,i64>(2)?, r.get::<_,String>(3)?, r.get::<_,i64>(4)?)))? {
+        let (amount, kind, payment, global, original_time) = row?;
+        let time = if kind == "reversal" {
+            payment_reversal_time(db, &format!("{prefix}_payment"), payment, &global)?
+        } else { original_time };
+        if time <= as_of { total += amount; }
+    }
+    Ok(total)
+}
+
+/// Ageing uses an inclusive effective-time cutoff, including cancelled
+/// documents until their reversal takes effect. Each positive document net is
+/// bucketed separately so refunds never offset another outstanding document.
+fn ageing(db: &Connection, customer: bool, id: i64, as_of: i64) -> rusqlite::Result<Vec<AgeingBucket>> {
+    let mut amounts = [0; 5];
+    let (party, documents, link) = if customer {
+        ("customer", "sales", "sale_id")
+    } else { ("supplier", "purchases", "purchase_id") };
+    let mut stmt = db.prepare(&format!(
+        "SELECT id,document_time,total-paid,status FROM {documents}
+         WHERE {party}_id=?1 AND document_time<=?2"))?;
+    let has_returns = customer && db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='returns')",
+        [], |r| r.get::<_,bool>(0))?;
+    for row in stmt.query_map(params![id, as_of], |r| Ok((r.get::<_,i64>(0)?,
+        r.get::<_,i64>(1)?, r.get::<_,i64>(2)?, r.get::<_,String>(3)?)))? {
+        let (document, time, initial, status) = row?;
+        if status == "cancelled" {
+            // Both local and server correction paths use this stable local
+            // stock reversal identity, including replacement documents.
+            let reversal = if customer { format!("sale:{document}:cancel") }
+                else { format!("{document}:cancel") };
+            let cancelled_at: i64 = db.query_row(
+                "SELECT MIN(document_time) FROM stock_entries WHERE document_id=?1 AND kind='reversal'",
+                [reversal], |r| r.get(0))?;
+            if cancelled_at <= as_of { continue; }
+        }
+        let mut net = initial + payments_as_of(db, party, link, document, as_of)?;
+        if has_returns {
+            // Return ledger entries link to the sale but have no timestamp;
+            // their immutable source lines retain the exact posted amount.
+            let returned: i64 = db.query_row(
+                "SELECT COALESCE(SUM(rl.sale_amount),0) FROM return_lines rl
+                 JOIN returns r ON r.id=rl.return_id JOIN sale_lines sl ON sl.id=rl.original_sale_line_id
+                 WHERE sl.sale_id=?1 AND r.document_time<=?2",
+                params![document, as_of], |r| r.get(0))?;
+            net -= returned;
+        }
+        if net > 0 { amounts[bucket((as_of-time).div_euclid(86_400))] += net; }
+    }
+    let mut openings = db.prepare(&format!(
+        "SELECT id,debt_time,amount FROM {party}_opening_entries
+         WHERE {party}_id=?1 AND (debt_time IS NULL OR debt_time<=?2)"))?;
+    for row in openings.query_map(params![id, as_of], |r| Ok((r.get::<_,i64>(0)?,
+        r.get::<_,Option<i64>>(1)?, r.get::<_,i64>(2)?)))? {
+        let (opening, time, initial) = row?;
+        let net = initial + payments_as_of(db, &format!("{party}_opening"), "opening_entry_id", opening, as_of)?;
+        if net > 0 {
+            amounts[time.map(|t| bucket((as_of-t).div_euclid(86_400))).unwrap_or(0)] += net;
+        }
+    }
+    Ok(["chua_den_han", "1-30", "31-60", "61-90", "tren_90"].into_iter()
+        .zip(amounts).map(|(label,amount)| AgeingBucket { label: label.into(), amount }).collect())
+}
 pub fn customer_ageing(db:&Connection,id:i64,as_of:i64)->rusqlite::Result<Vec<AgeingBucket>>{ageing(db,true,id,as_of)} pub fn supplier_ageing(db:&Connection,id:i64,as_of:i64)->rusqlite::Result<Vec<AgeingBucket>>{ageing(db,false,id,as_of)}
 pub fn profit_for_period(db:&Connection,from:i64,to:i64)->rusqlite::Result<Profit> {
     let revenue:i64=db.query_row("SELECT COALESCE(SUM(total),0) FROM sales WHERE status='posted' AND document_time>=?1 AND document_time<?2",params![from,to],|r|r.get(0))?;

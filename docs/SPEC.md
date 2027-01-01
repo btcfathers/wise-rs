@@ -329,10 +329,11 @@ business data, credentials or server addresses may ever be committed.
   payments and expenses, not these local opening-debt documents.
 - Existing sale and purchase documents do not yet carry a separate due date. Until a later task adds one, ageing uses the original document date as the due-date fallback; ageing boundaries are inclusive: 0 or fewer days is `chua_den_han`, then 1-30, 31-60, 61-90, and over 90 days.
 - Ageing also includes each opening entry's positive remaining net (original
-  amount plus all opening-payment/reversal entries), using `debt_time` with
-  the same inclusive boundaries. Legacy rows with NULL `debt_time` contribute
-  their remaining net to `chua_den_han`. This keeps opening debt and its
-  partial/cancelled payments in the same per-party balance and ageing totals.
+  amount plus opening-payment/reversal entries effective at or before
+  `as_of`), using `debt_time` with the same inclusive boundaries. Legacy rows
+  with NULL `debt_time` contribute
+  their historical remaining net to `chua_den_han`. Opening-debt list and
+  per-party balance APIs continue to return their current remaining nets.
 - Period expenses are separate append-only documents with a type, date, integer-dong amount and memo. Rent, fuel and wages are period expenses and never create stock or cost-of-goods entries. Cancelling one appends an expense reversal.
 - Profit calculation is exposed as a reusable period query/function, not a report screen in task 8. It uses posted sales revenue minus traceable customer-return value, posted cost of goods, and posted period expenses. A return without an original sale has no sale revenue to reverse.
 - Payment and expense documents use the task 6 global ID and outbox. The server accepts the same document only once; a repeated push returns an idempotent acknowledgement without adding another ledger row.
@@ -586,9 +587,19 @@ business data, credentials or server addresses may ever be committed.
   ageing calculation and preserves its inclusive buckets and due-date
   fallback, including opening debts net of payments/reversals and the legacy
   NULL-date `chua_den_han` fallback in §4.3. The report summary is the sum of
-  those same buckets. `as_of` selects age buckets over the current remaining
-  nets, as before; it is not a historical payment cutoff. Reports never write
-  or rebuild any ledger.
+  those same buckets. As corrected on 2027-01-01, ageing `as_of` is an
+  inclusive Unix-second effective-time cutoff (`time <= as_of`). The date UI
+  sends 23:59:59 Vietnam time (UTC+7) of the chosen day; the backend uses that
+  timestamp unchanged. Future documents, payments, returns and reversals do
+  not affect historical nets. Cancelled/replaced documents remain until their
+  stock reversal date; payment reversals use approved local cancellation or
+  applied sync cancellation dates. Undated legacy openings remain in
+  `chua_den_han`, with their payments/reversals cut off by effective time.
+  Legacy payment reversals with no dated evidence return an explicit error
+  rather than inventing a historical date. Positive nets are bucketed per
+  document/opening; refund nets do not offset other debt. Current balance and
+  refund APIs remain unchanged. Reports never write or rebuild any ledger.
+  The total-warehouse report retains its separate exclusive cutoff above.
 
 ## 8. Backup, restore, updates
 

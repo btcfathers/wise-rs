@@ -324,7 +324,7 @@ fn item6_customer_partial_receipts_cancel_and_history_are_exact() { payment_life
 fn item6_supplier_partial_payments_cancel_and_history_are_exact() { payment_lifecycle(false); }
 
 #[test]
-fn item6_mixed_opening_and_document_ageing_matches_balances_and_reports() {
+fn item6_mixed_opening_and_document_ageing_matches_asof_reports() {
     let mut d = db();
     let as_of = 1_775_865_600; // 2026-04-11 00:00 UTC, 100 days after 2026-01-01.
     let w = catalog::save_warehouse(&d, None, "W", "Kho thử").unwrap();
@@ -342,11 +342,13 @@ fn item6_mixed_opening_and_document_ageing_matches_balances_and_reports() {
         let cancelled = pay(&mut d, customer, "cancel-me", openings[1].id, 50).unwrap();
         cancel(&mut d, customer, cancelled).unwrap();
         let buckets = if customer {ledgers::customer_ageing(&d,party,as_of)} else {ledgers::supplier_ageing(&d,party,as_of)}.unwrap();
-        assert_eq!(buckets.iter().map(|b| b.amount).collect::<Vec<_>>(), [200,document_net,0,0,850]);
-        assert_eq!(buckets.iter().map(|b| b.amount).sum::<i64>(),balance(&d,kind));
+        assert_eq!(buckets.iter().map(|b| b.amount).collect::<Vec<_>>(), [0,document_net,0,0,1000]);
+        // Future opening debt and its payments do not belong to this report.
+        assert_eq!(buckets.iter().map(|b| b.amount).sum::<i64>(),document_net+1000);
+        assert_eq!(balance(&d,kind),document_net+1050);
         let summary = if customer {reports::customer_ageing(&d,as_of)} else {reports::supplier_ageing(&d,as_of)}.unwrap().into_iter().find(|r|r.party_id==party).unwrap();
-        assert_eq!(summary.total,balance(&d,kind));
-        assert_eq!(summary.buckets.iter().map(|b|b.amount).collect::<Vec<_>>(),[200,document_net,0,0,850]);
+        assert_eq!(summary.total,document_net+1000);
+        assert_eq!(summary.buckets.iter().map(|b|b.amount).collect::<Vec<_>>(),[0,document_net,0,0,1000]);
     }
 }
 
@@ -360,8 +362,8 @@ fn item6_opening_ageing_inclusive_boundaries() {
             d.execute(&format!("INSERT INTO {table}({party_col},amount,import_key,debt_time) VALUES(?1,?2,?3,?4)"),params![party,1_i64<<i,format!("boundary-{i}"),as_of-days*86_400]).unwrap();
         }
         let buckets = if customer {ledgers::customer_ageing(&d,party,as_of)} else {ledgers::supplier_ageing(&d,party,as_of)}.unwrap();
-        assert_eq!(buckets.iter().map(|b|b.amount).collect::<Vec<_>>(),[257,6,24,96,128]);
-        assert_eq!(buckets.iter().map(|b|b.amount).sum::<i64>(),511);
+        assert_eq!(buckets.iter().map(|b|b.amount).collect::<Vec<_>>(),[1,6,24,96,128]);
+        assert_eq!(buckets.iter().map(|b|b.amount).sum::<i64>(),255);
     }
 }
 

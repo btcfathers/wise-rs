@@ -40,7 +40,7 @@ test('server listener status and saved address appear without browser storage', 
   const {context,get}=ui(state);
   await vm.runInContext('refreshSync("server")',context);
   assert.equal(get('#sync-server-addr').value,state.server.configured_addr);
-  assert.match(get('#sync-server-status').textContent,/đang nghe tại/);
+  assert.match(get('#sync-server-status').textContent,/đang hoạt động tại/);
   state.server.listening_addr=null;
   state.server.error='Không tự mở được máy chủ đồng bộ. Vẫn dùng offline được.';
   await vm.runInContext('refreshSync("server")',context);
@@ -63,7 +63,7 @@ test('manual server open refreshes durable listener status and keeps retry avail
   fail=false;
   await get('#sync-serve').listeners.click();
   assert.match(get('#catalog-status').textContent,/Cấu hình đã lưu/);
-  assert.match(get('#sync-server-status').textContent,/đang nghe tại/);
+  assert.match(get('#sync-server-status').textContent,/đang hoạt động tại/);
   assert.doesNotMatch(get('#sync-server-status').textContent,/Không tự mở/);
 });
 

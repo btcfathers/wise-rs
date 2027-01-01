@@ -147,3 +147,135 @@ test('machine status is last in workspace, small, bottom right and in its own no
   assert.match(device,/overflow-y:\s*auto/);
   assert.doesNotMatch(device,/position:\s*(fixed|absolute)/);
 });
+
+
+// Read literal text only: interpolation expressions, comments, selectors and
+// identifier names are not UI copy. Nested template expressions still contribute
+// their own string literals. No application dependency or browser is needed.
+function scriptLiterals(source){
+  const literals=[];let i=0;
+  function code(stop=false){
+    let braces=0,previous='';
+    while(i<source.length){
+      const c=source[i],next=source[i+1];
+      if(/\s/.test(c)){i++;continue;}
+      if(c==='/'&&next==='/'){i=source.indexOf('\n',i);if(i<0)i=source.length;continue;}
+      if(c==='/'&&next==='*'){const end=source.indexOf('*/',i+2);i=end<0?source.length:end+2;continue;}
+      if(c==='/'&&!/[\w)\]}]/.test(previous)){
+        i++;let bracket=false;
+        while(i<source.length){const r=source[i++];if(r==='\\'){i++;continue;}if(r==='[')bracket=true;if(r===']')bracket=false;if(r==='/'&&!bracket)break;}
+        while(/[a-z]/i.test(source[i]||''))i++;
+        previous=')';continue;
+      }
+      if(c==='"'||c==="'"||c==='`'){
+        const internal=/\b(?:get|querySelector|querySelectorAll)\(\s*$/.test(source.slice(Math.max(0,i-40),i));
+        const quote=c;i++;let text='';
+        while(i<source.length){
+          const r=source[i++];
+          if(r==='\\'){text+=r+(source[i++]||'');continue;}
+          if(r===quote){if(!internal)literals.push(text);break;}
+          if(quote==='`'&&r==='$'&&source[i]==='{'){
+            literals.push(text);text='';i++;code(true);continue;
+          }
+          text+=r;
+        }
+        previous=')';continue;
+      }
+      if(c==='{')braces++;
+      if(c==='}'&&stop&&braces===0){i++;return;}
+      if(c==='}')braces--;
+      previous=c;i++;
+    }
+  }
+  code();return literals;
+}
+function htmlCopy(markup){
+  const clean=markup.replace(/<!--[\s\S]*?-->/g,'').replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi,'');
+  const attributes=[...clean.matchAll(/\b(?:placeholder|title|aria-label|alt)\s*=\s*(["'])(.*?)\1/gi)].map(m=>m[2]);
+  return clean.replace(/<[^>]*>/g,' ')+' '+attributes.join(' ');
+}
+const internalTerms=/\b(?:source_id|YYYY-MM-DD|HOLD|backend|snapshot|ID|Import)\b/i;
+test('literal-copy reader keeps nested display strings and ignores internal identifiers',()=>{
+  const source='// backend\nconst snapshot={source_id:1}; const x=`Máy ${snapshot.source_id} ${true?"Hiển thị backend":"Khác"}`;';
+  assert.deepEqual(scriptLiterals(source),['Máy ',' ','Hiển thị backend','Khác','']);
+  assert.match(scriptLiterals(source).join(' '),/Hiển thị backend/);
+  assert.doesNotMatch(scriptLiterals('const snapshot={source_id:1}; // backend').join(' '),internalTerms);
+  assert.match(htmlCopy('<input name="source_id" placeholder="backend"><p>HOLD</p>'),/backend.*HOLD|HOLD.*backend/);
+});
+test('HTML labels, help, placeholders and accessible names use user-facing Vietnamese',()=>{
+  assert.doesNotMatch(htmlCopy(html),internalTerms);
+});
+test('application display literals omit internal implementation terminology',()=>{
+  // Strip markup attributes, not words in plain status/error literals.
+  const copy=scriptLiterals(app).filter(s=>!/^#[\w-]+(?:\s+\[name=[\w-]+\])?$/.test(s))
+    .map(s=>s.includes('<')?htmlCopy(s):s);
+  for(const text of copy)assert.doesNotMatch(text,internalTerms);
+});
+test('CSV help explains the debt fields, retry identity, date example and Excel limitation',()=>{
+  const help=html.slice(html.indexOf('id="import-form"'),html.indexOf('id="audit-refresh"'));
+  for(const text of [/mã nguồn/i,/mã khách/i,/mã nhà cung cấp/i,/số tiền/i,/ngày phát sinh/i,/năm-tháng-ngày/i,/2027-01-01/,/giữ nguyên mã nguồn/i,/chưa hỗ trợ.*Excel/i])assert.match(htmlCopy(help),text);
+});
+
+test('import diagnostics explain technical field names while preserving reviewed CSV and escaping errors',()=>{
+  const u=fixture();
+  u.context.report={...report,errors:[{row:2,message:"source_id '<FAKE>': debt_date phải theo YYYY-MM-DD; code,amount"}]};
+  run(u,'renderImport(report)');
+  const text=u.get('#import-result').innerHTML;
+  assert.doesNotMatch(text,internalTerms);
+  for(const word of ['mã nguồn','ngày phát sinh','năm-tháng-ngày','số tiền','&lt;FAKE&gt;'])assert.ok(text.includes(word),word);
+  assert.match(u.context.report.errors[0].message,/source_id/);
+  const headerError=run(u,'errorText("Tiêu đề CSV phải là: source_id,code,amount,debt_date.")');
+  assert.match(headerError,/giữ nguyên tên cột trong tệp/);assert.doesNotMatch(headerError,internalTerms);
+});
+test('application errors explain service and cached-data terms in Vietnamese',()=>{
+  const u=fixture();run(u,'showError("backend: snapshot đang HOLD; thiếu source_id; ngày YYYY-MM-DD")');
+  assert.doesNotMatch(u.get('#catalog-status').textContent,internalTerms);
+  assert.match(u.get('#catalog-status').textContent,/mã nguồn/);
+});
+test('audit entries translate actions, roles, object types and structured detail keys',async()=>{
+  const u=fixture(async()=>[{occurred_at:100,actor_name:'Người giả',actor_role:'director',machine_id:'FAKE-A',action:'request_cancellation',object_type:'sale',object_id:'42',metadata:'{"request_id":3,"action":"cancel"}'}]);
+  await u.get('#audit-refresh').listeners.click();
+  const text=u.get('#audit-list').innerHTML;
+  assert.match(text,/Giám đốc/);assert.match(text,/Yêu cầu hủy/);assert.match(text,/Phiếu bán/);assert.match(text,/Mã yêu cầu/);
+  assert.doesNotMatch(text,/director|request_cancellation|request_id|\bsale\b|\bcancel\b/);
+});
+test('serial lookup status uses Vietnamese without changing the lookup request',async()=>{
+  const u=fixture(async()=>({serial:'FAKE-S',product_code:'FAKE-P',status:'available'}));
+  const form=u.get('#serial-lookup-form');form.values={serial:'FAKE-S'};
+  await form.listeners.submit({preventDefault(){},currentTarget:form});
+  assert.match(u.get('#serial-result').innerHTML,/Có thể bán/);
+  assert.doesNotMatch(u.get('#serial-result').innerHTML,/available/);
+  assert.equal(u.calls[0].c,'lookup_warranty_serial');assert.equal(u.calls[0].a.serial,'FAKE-S');
+});
+
+test('debt CSV preview and retry retain exact headers, source code, date and integer amount',async()=>{
+  const u=fixture(async()=>report);
+  const csv='source_id,code,amount,debt_date\nFAKE-SOURCE,0007,125000,2027-01-01';
+  const form=u.get('#import-form');form.values={kind:'customer_debts',csv};
+  await form.listeners.submit({preventDefault(){},currentTarget:form});
+  await u.get('#import-retry').listeners.click();
+  assert.equal(u.calls.length,2);
+  for(const [i,call] of u.calls.entries()){
+    assert.equal(call.c,'import_legacy_csv');assert.equal(call.a.csv,csv);
+    assert.equal(call.a.kind,'customer_debts');assert.equal(call.a.dryRun,i===0);
+  }
+});
+test('cached ageing and period messages explain freshness and translate the age bucket',async()=>{
+  const u=fixture(async command=>command==='period_status'?{source:'server_cache',snapshot_at:null,periods:[]}:
+    {status:'stale',snapshot_at:100,total:10,rows:[{code:'FAKE',name:'Khách giả',total:10,buckets:[{label:'chua_den_han',amount:10}]}],reasons:['snapshot chưa đối soát đủ']});
+  await u.get('#period-refresh').listeners.click();
+  const period=u.get('#period-list').innerHTML;
+  assert.match(period,/chưa nhận đủ dữ liệu từ máy chủ/);assert.doesNotMatch(period,internalTerms);
+  const form=u.get('#ageing-form');form.values={kind:'customer',asOf:'2027-01-01'};
+  await form.listeners.submit({preventDefault(){},currentTarget:form});
+  const ageing=u.get('#ageing-result').innerHTML;
+  assert.match(ageing,/Dữ liệu máy chủ được lưu lúc/);assert.match(ageing,/Chưa đến hạn/);
+  assert.doesNotMatch(ageing,/chua_den_han|Ảnh chụp/);assert.doesNotMatch(ageing,internalTerms);
+});
+test('audit detail preserves an invented reference and formats period boundaries in Vietnamese',()=>{
+  const u=fixture();
+  u.context.detail='{"reference":"cancel","from_ts":100,"to_ts":200,"direct":true}';
+  const text=run(u,'auditDetail(detail)');
+  assert.match(text,/Số chứng từ: cancel/);assert.match(text,/Đến trước thời điểm:/);
+  assert.match(text,/Giám đốc thực hiện trực tiếp: Có/);assert.doesNotMatch(text,/from_ts|to_ts|direct/);
+});

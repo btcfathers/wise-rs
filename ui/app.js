@@ -15,7 +15,7 @@ const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&a
 const call = async (command, args = {}) => {
   const epoch = statusEpoch;
   try {
-    if (!invoke) throw new Error("Không có cầu nối với ứng dụng WISE. Hãy mở lại WISE; bạn có thể chọn lại vai trò máy.");
+    if (!invoke) throw new Error("Không kết nối được với ứng dụng WISE. Hãy mở lại WISE; bạn có thể chọn lại vai trò máy.");
     return await invoke(command, args);
   } catch (error) {
     const failure = new Error(errorText(error));
@@ -43,7 +43,7 @@ function debtBalance(report) {
   const unknown = {total:null,rows:[],note:"Chưa đủ dữ liệu công nợ."};
   if (!report || !["complete","stale","incomplete"].includes(report.status)) return unknown;
   const cached = report.status !== "complete";
-  const reasons = Array.isArray(report.reasons) ? report.reasons.join(" ") : "";
+  const reasons = Array.isArray(report.reasons) ? report.reasons.map(userMessage).join(" ") : "";
   unknown.note += " "+reasons;
   if (cached && (!report.snapshot_id || !Number.isSafeInteger(report.snapshot_at) || !report.total)) return unknown;
   if (!positiveDongOrZero(report.total) || !Array.isArray(report.rows)) return unknown;
@@ -767,22 +767,69 @@ async function refreshSync(role=localStorage.getItem("wise-role")) {
   document.querySelector("#topbar-sync").textContent=`${s.pending??"Chưa rõ"} phiếu chờ · ${s.conflicts??"chưa rõ"} xung đột`;
 
   const server=s.server;
-  document.querySelector("#sync-server-status").textContent=[server?.listening_addr?`Máy chủ đồng bộ đang nghe tại ${server.listening_addr}.`:"Chưa mở máy chủ đồng bộ.",server?.error].filter(Boolean).join(" ");
+  document.querySelector("#sync-server-status").textContent=[server?.listening_addr?`Máy chủ đồng bộ đang hoạt động tại ${server.listening_addr}.`:"Chưa mở máy chủ đồng bộ.",server?.error?userMessage(server.error):null].filter(Boolean).join(" ");
   const address=document.querySelector("#sync-server-addr");
   if(server?.configured_addr&&!address.value)address.value=server.configured_addr;
   document.querySelector("#sync-summary").textContent=`${s.role==="server"?"Máy chủ":"Máy trạm"} · chưa đồng bộ: ${s.pending} phiếu · xung đột: ${s.conflicts} phiếu · đồng bộ thành công lần cuối: ${s.last_success_at?new Date(s.last_success_at*1000).toLocaleString("vi-VN"):"chưa có"} · tồn cập nhật lúc: ${s.stock_snapshot_at?new Date(s.stock_snapshot_at*1000).toLocaleString("vi-VN"):"chưa có"}`;
   document.querySelector("#system-sync-summary").textContent=document.querySelector("#sync-summary").textContent;
-  document.querySelector("#sync-conflict-list").innerHTML=(s.rejected_documents??[]).map(d=>`<article><b>${esc(d.printed_number)}</b> · ${esc(d.reason)}<p>Chứng từ được giữ nguyên để đối soát với máy chủ. Tồn kho và công nợ trên máy trạm còn tạm tính; phiếu chưa được máy chủ ghi sổ.</p></article>`).join("");
+  document.querySelector("#sync-conflict-list").innerHTML=(s.rejected_documents??[]).map(d=>`<article><b>${esc(d.printed_number)}</b> · ${esc(userMessage(d.reason))}<p>Chứng từ được giữ nguyên để đối soát với máy chủ. Tồn kho và công nợ trên máy trạm còn tạm tính; phiếu chưa được máy chủ ghi sổ.</p></article>`).join("");
   const money=n=>Number(n).toLocaleString("vi-VN")+" đ";
-  document.querySelector("#sync-conflict-list").innerHTML+=(s.payment_conflicts??[]).map(c=>`<article><b>${esc(c.printed_number||c.global_id)}</b> · ${esc(c.party_code)} · ${c.kind==="supplier_payment"?"Phiếu trả nhà cung cấp":"Phiếu thu khách hàng"}<p>Chứng từ gốc: ${money(c.amount)} · dư nợ khi xung đột: ${money(c.owed_at_conflict)} · thừa cần đối soát: ${money(c.excess)}.</p>${c.status==="pending"?`<p>Đã giữ chứng từ để đối soát; phiếu xung đột chưa ghi sổ.</p>${s.role==="server"&&c.kind==="supplier_payment"?`<button data-resolve-payment="${esc(c.global_id)}" data-resolution="apply_partial_refund_excess">Ghi trong số dư, chờ nhận phần thừa</button><button data-resolve-payment="${esc(c.global_id)}" data-resolution="refund_full">Chọn hoàn toàn bộ, chờ nhận tiền</button>`:"<p>Chờ Giám đốc xử lý trên máy chủ.</p>"}`:`<p>Đã đối soát: ghi sổ ${money(c.applied_amount)} · chọn hoàn ${money(c.excess_amount)}. Việc chọn phương án hoàn chưa xác nhận đã nhận tiền.</p>`}</article>`).join("");
+  document.querySelector("#sync-conflict-list").innerHTML+=(s.payment_conflicts??[]).map(c=>`<article><b>${esc(c.printed_number||"Mã đối soát: "+c.global_id)}</b> · ${esc(c.party_code)} · ${c.kind==="supplier_payment"?"Phiếu trả nhà cung cấp":"Phiếu thu khách hàng"}<p>Chứng từ gốc: ${money(c.amount)} · dư nợ khi xung đột: ${money(c.owed_at_conflict)} · thừa cần đối soát: ${money(c.excess)}.</p>${c.status==="pending"?`<p>Đã giữ chứng từ để đối soát; phiếu xung đột chưa ghi sổ.</p>${s.role==="server"&&c.kind==="supplier_payment"?`<button data-resolve-payment="${esc(c.global_id)}" data-resolution="apply_partial_refund_excess">Ghi trong số dư, chờ nhận phần thừa</button><button data-resolve-payment="${esc(c.global_id)}" data-resolution="refund_full">Chọn hoàn toàn bộ, chờ nhận tiền</button>`:"<p>Chờ Giám đốc xử lý trên máy chủ.</p>"}`:`<p>Đã đối soát: ghi sổ ${money(c.applied_amount)} · chọn hoàn ${money(c.excess_amount)}. Việc chọn phương án hoàn chưa xác nhận đã nhận tiền.</p>`}</article>`).join("");
   document.querySelector("#sync-supplier-list").innerHTML=(s.supplier_balances??[]).map(x=>`<article>${esc(x.code)} · ${esc(x.name)}<p class="money">Còn phải trả: ${money(x.payable)} · NCC phải hoàn: ${money(x.refund)}.</p></article>`).join("");
-  document.querySelector("#sync-refund-list").innerHTML=(s.refunds??[]).map(r=>`<article>${esc(r.party_code)} · ${esc(r.global_id)} · <span class="money">${money(r.amount)}</span> · ${r.status==="paid"?`Đã nhận tiền hoàn${r.paid_at?` lúc ${new Date(r.paid_at*1000).toLocaleString("vi-VN")}`:""}`:`Đã chọn phương án hoàn, chờ nhận tiền thực tế.${s.role==="server"?` <button data-confirm-refund="${esc(r.global_id)}">Xác nhận đã nhận tiền hoàn thực tế</button>`:""}`}</article>`).join("");
+  document.querySelector("#sync-refund-list").innerHTML=(s.refunds??[]).map(r=>`<article>${esc(r.party_code)} · Mã đối soát: ${esc(r.global_id)} · <span class="money">${money(r.amount)}</span> · ${r.status==="paid"?`Đã nhận tiền hoàn${r.paid_at?` lúc ${new Date(r.paid_at*1000).toLocaleString("vi-VN")}`:""}`:`Đã chọn phương án hoàn, chờ nhận tiền thực tế.${s.role==="server"?` <button data-confirm-refund="${esc(r.global_id)}">Xác nhận đã nhận tiền hoàn thực tế</button>`:""}`}</article>`).join("");
   const rows=await call("negative_stock_list");
   document.querySelector("#negative-stock-summary").textContent=rows.length?`Có ${rows.length} mặt hàng/kho tồn âm cần đối soát.`:"Không có mặt hàng/kho tồn âm đã đồng bộ.";
   document.querySelector("#negative-stock-list").innerHTML=rows.map(x=>`<article>${esc(x.product_code)} · ${esc(x.product_name)} · kho ${esc(x.warehouse_code)} · ${(x.quantity_milli/1000).toLocaleString("vi-VN")} đơn vị gốc · <span class="money">Giá trị tồn: ${x.value==null?"chưa có giá trị xác minh":money(x.value)}</span> · tạm tính theo bình quân gần nhất</article>`).join("");
 }
+// Translate diagnostic vocabulary at the display boundary only. CSV contents,
+// command arguments, identifiers and stored audit records remain untouched.
+function userMessage(value) {
+  const terms={source_id:"mã nguồn",debt_date:"ngày phát sinh nợ",code:"mã mặt hàng / khách hàng / nhà cung cấp",amount:"số tiền",
+    name:"tên",kind:"loại",base_unit:"đơn vị gốc",specification:"quy cách",barcode:"mã vạch",
+    yyyy_mm_dd:"năm-tháng-ngày (ví dụ 2027-01-01)",backend:"hệ thống",snapshot:"bản dữ liệu đã lưu",
+    hold:"tạm dừng xử lý",id:"mã tham chiếu",dealer:"đại lý",retail:"khách lẻ",serial:"số sê-ri"};
+  return String(value??"")
+    .replace(/Tiêu đề CSV phải là:/g,"Tên và thứ tự cột phải khớp mẫu CSV; giữ nguyên tên cột trong tệp. Ý nghĩa lần lượt:")
+    .replace(/\bdebt_date\s*\(ngày phát sinh nợ\)/g,"ngày phát sinh nợ")
+    .replace(/\bsource_id\s*\(mã nguồn công nợ\)/g,"mã nguồn công nợ")
+    .replace(/\b(?:source_id|debt_date|code|amount|name|kind|base_unit|specification|barcode|YYYY-MM-DD|backend|snapshot|HOLD|ID|dealer|retail|serial)\b/gi,
+    term=>terms[term.toLowerCase().replaceAll("-","_")]);
+}
+const auditLabels={
+  director:"Giám đốc",accountant:"Kế toán",create:"Tạo mới",create_sale:"Ghi phiếu bán",cancel:"Hủy",replace:"Thay thế",
+  request_cancellation:"Yêu cầu hủy / thay thế",approve_cancellation:"Duyệt hủy / thay thế",reject_cancellation:"Từ chối hủy / thay thế",
+  close_period:"Khóa kỳ",reopen_period:"Mở lại kỳ",setup_director_pin:"Đặt PIN Giám đốc",change_director_pin:"Đổi PIN Giám đốc",
+  failed_director_auth:"Đăng nhập Giám đốc không thành công",invalid_pin:"PIN không đúng",edit_price:"Sửa giá",
+  resolve_sync_conflict:"Đối soát chứng từ đồng bộ",pay_sync_refund:"Xác nhận nhận tiền hoàn",
+  create_opening_stocktake:"Ghi tồn kho đầu kỳ",create_stocktake_adjustment:"Điều chỉnh sau kiểm kê",restore:"Khôi phục dữ liệu",
+  sale:"Phiếu bán",purchase:"Phiếu nhập",customer_payment:"Phiếu thu khách hàng",supplier_payment:"Phiếu trả nhà cung cấp",
+  customer_opening_payment:"Phiếu thu nợ đầu kỳ",supplier_opening_payment:"Phiếu trả nợ đầu kỳ",expense:"Chi phí",
+  transfer:"Phiếu chuyển kho",return:"Phiếu trả hàng",stocktake:"Phiếu kiểm kê",product:"Mặt hàng",app_user:"Hồ sơ người dùng",
+  period:"Kỳ kế toán",database:"Dữ liệu ứng dụng",sync_conflict:"Chứng từ cần đối soát",bank_loan:"Khoản vay ngân hàng",
+  confirm_receipt:"Xác nhận nhận hàng",apply_partial_refund_excess:"Ghi trong số dư, hoàn phần thừa",refund_full:"Hoàn toàn bộ",
+  ...loanKinds
+};
+const auditDetailLabels={request_id:"Mã yêu cầu",action:"Thao tác",direct:"Giám đốc thực hiện trực tiếp",from_ts:"Từ thời điểm",
+  to_ts:"Đến trước thời điểm",lines:"Số dòng",resolution:"Phương án",applied:"Số tiền ghi sổ",excess:"Số tiền thừa",
+  reason:"Lý do",reference:"Số chứng từ",reverses:"Đảo chứng từ",at:"Thời điểm ghi sổ",effective:"Mốc áp dụng",
+  base:"Lãi suất năm (%)",extra:"Lãi phạt cộng thêm (%)",total:"Tổng tiền"};
+function auditDetail(raw) {
+  let detail;
+  try {detail=JSON.parse(raw);}catch{return userMessage(raw);}
+  if(!detail||typeof detail!=="object"||Array.isArray(detail))return "Chưa có diễn giải chi tiết.";
+  return Object.entries(detail).map(([key,value],i)=>{
+    const label=auditDetailLabels[key]||`Thông tin bổ sung ${i+1}`;
+    const text=typeof value==="boolean"?(value?"Có":"Không")
+      :["from_ts","to_ts","at","effective"].includes(key)&&Number.isSafeInteger(value)?(value?invoiceDate(value):"Chưa có")
+      :["base","extra"].includes(key)&&Number.isSafeInteger(value)?(value/100).toLocaleString("vi-VN")
+      :key==="reference"?String(value)
+      :["action","resolution","reason"].includes(key)?(Object.hasOwn(auditLabels,value)?auditLabels[value]:userMessage(value))
+      :userMessage(value);
+    return `${label}: ${text}`;
+  }).join(" · ");
+}
 function errorText(error) {
-  return String(error?.message ?? error ?? "Chưa thực hiện được thao tác.")
+  return userMessage(error?.message ?? error ?? "Chưa thực hiện được thao tác.")
     .trim().replace(/^(?:(?:Lỗi|Error)\s*:\s*)+/i, "").trim();
 }
 function clearStatus() {
@@ -800,13 +847,13 @@ function warehouseOptions(select, emptyLabel, selected = "") {
   const current = warehouses.find(w => String(w.id) === String(selected));
   select.innerHTML = `<option value="">${esc(emptyLabel)}</option>` + warehouses.filter(w => !w.retired || w.id === current?.id).map(w => `<option value="${w.id}" ${String(w.id)===String(selected)?"selected":""}>${esc(w.code)} · ${esc(w.name)}${w.retired?" · Đã ngừng dùng":""}</option>`).join("");
 }
-document.querySelector("#sync-now")?.addEventListener("click",async()=>{try{const addr=document.querySelector("#sync-server-addr").value.trim();if(!addr)throw new Error("Hãy nhập địa chỉ máy chủ trên mạng Tailscale.");localStorage.setItem("wise-sync-addr",addr);const result=await call("sync_now_command",{serverAddr:addr});if(result.conflicts>0){showError(`Có ${result.conflicts} phiếu xung đột cần đối soát với máy chủ; chứng từ được giữ nguyên.`);}else if(result.pending>0){showError(`Đồng bộ chưa hoàn tất: còn ${result.pending} phiếu chưa được máy chủ xác nhận.`);}else{showMessage("Đã đồng bộ với máy chủ.");}await refreshSync();}catch(err){showError(err);try{await refreshSync();}catch{ /* Keep the original sync error visible. */ }}});
+document.querySelector("#sync-now")?.addEventListener("click",async()=>{try{const addr=document.querySelector("#sync-server-addr").value.trim();if(!addr)throw new Error("Hãy nhập địa chỉ và cổng máy chủ trong mạng nội bộ an toàn do người quản lý cung cấp.");localStorage.setItem("wise-sync-addr",addr);const result=await call("sync_now_command",{serverAddr:addr});if(result.conflicts>0){showError(`Có ${result.conflicts} phiếu xung đột cần đối soát với máy chủ; chứng từ được giữ nguyên.`);}else if(result.pending>0){showError(`Đồng bộ chưa hoàn tất: còn ${result.pending} phiếu chưa được máy chủ xác nhận.`);}else{showMessage("Đã đồng bộ với máy chủ.");}await refreshSync();}catch(err){showError(err);try{await refreshSync();}catch{ /* Keep the original sync error visible. */ }}});
 async function handleSyncAction(e){const b=e.target;try{
   if(b.dataset.resolvePayment){await call("resolve_sync_conflict",{globalId:b.dataset.resolvePayment,resolution:b.dataset.resolution,documentTime:Math.floor(Date.now()/1000)});showMessage("Đã chọn phương án đối soát; tiền hoàn còn chờ nhận thực tế.");await refreshSync();}
   if(b.dataset.confirmRefund){await call("mark_sync_refund_paid",{globalId:b.dataset.confirmRefund,documentTime:Math.floor(Date.now()/1000)});showMessage("Đã xác nhận nhận tiền hoàn thực tế.");await refreshSync();}
 }catch(err){showError(err);}}
 for(const id of ["#sync-panel","#sync-debt-panel"])document.querySelector(id)?.addEventListener("click",handleSyncAction);
-document.querySelector("#sync-serve")?.addEventListener("click",async()=>{try{const addr=document.querySelector("#sync-server-addr").value.trim();if(!addr)throw new Error("Hãy nhập địa chỉ máy chủ trên mạng Tailscale.");const bound=await call("start_sync_server",{serverAddr:addr});document.querySelector("#sync-server-addr").value=bound;showMessage(`Máy chủ đồng bộ đang nghe tại ${bound}. Cấu hình đã lưu để tự mở lần sau.`);}catch(err){showError(err);}finally{try{await refreshSync();}catch{ /* Preserve the manual-start result. */ }}});
+document.querySelector("#sync-serve")?.addEventListener("click",async()=>{try{const addr=document.querySelector("#sync-server-addr").value.trim();if(!addr)throw new Error("Hãy nhập địa chỉ và cổng máy chủ trong mạng nội bộ an toàn do người quản lý cung cấp.");const bound=await call("start_sync_server",{serverAddr:addr});document.querySelector("#sync-server-addr").value=bound;showMessage(`Máy chủ đồng bộ đang hoạt động tại ${bound}. Cấu hình đã lưu để tự mở lần sau.`);}catch(err){showError(err);}finally{try{await refreshSync();}catch{ /* Preserve the manual-start result. */ }}});
 async function refresh() {
   [warehouses, groups, products, suppliers] = await Promise.all([call("list_warehouses"),call("list_groups"),call("list_products"),call("list_suppliers")]);
   document.querySelector("#warehouses").innerHTML = warehouses.map(w => `<article><b>${esc(w.code)} · ${esc(w.name)}</b> ${w.retired?"<span>Đã ngừng</span>":`<button data-edit-warehouse="${w.id}">Sửa</button><button data-retire-warehouse="${w.id}">Ngừng dùng</button>`} ${w.retired?"":`<button class="secondary" data-delete-warehouse="${w.id}">Xóa nếu kho trống</button>`}</article>`).join("");
@@ -856,14 +903,14 @@ document.querySelector("#unit-form").addEventListener("submit",async e=>{e.preve
 document.querySelector("#supplier-form").addEventListener("submit",async e=>{e.preventDefault();try{const f=new FormData(e.currentTarget);await call("save_supplier",{code:f.get("code"),name:f.get("name"),id:null});e.currentTarget.reset();showMessage("Đã lưu nhà cung cấp.");await refresh();}catch(err){showError(err);}});
 document.querySelector("#transfer-form").addEventListener("submit",async e=>{e.preventDefault();try{const f=new FormData(e.currentTarget),freight=Number(f.get("freight"));if(!Number.isSafeInteger(freight)||freight<0)throw new Error("Phí chuyển phải là số nguyên đồng không âm.");await call("create_transfer",{documentTime:Math.floor(Date.now()/1000),freight,lines:[{product_id:Number(f.get("product")),source_warehouse_id:Number(f.get("source")),receiving_warehouse_id:Number(f.get("receiving")),quantity_milli:parseMilli(f.get("quantity"))}]});e.currentTarget.reset();showMessage("Đã ghi phiếu xuất chuyển; hàng đang chuyển chờ kho nhận xác nhận.");await refresh();}catch(err){showError(err);}});
 document.querySelector("#return-form").addEventListener("submit",async e=>{e.preventDefault();try{const f=new FormData(e.currentTarget),saleLine=String(f.get("saleLine")).trim();await call("create_return",{documentTime:Math.floor(Date.now()/1000),customerId:f.get("customer")?Number(f.get("customer")):null,kind:f.get("kind"),lines:[{product_id:Number(f.get("product")),warehouse_id:Number(f.get("warehouse")),quantity_milli:parseMilli(f.get("quantity")),original_sale_line_id:saleLine?Number(saleLine):null,damaged:f.get("damaged")==="on"}]});e.currentTarget.reset();showMessage("Đã ghi phiếu trả; hàng hỏng vào kho riêng không bán.");await refresh();}catch(err){showError(err);}});
-document.querySelector("#serial-intake-form").addEventListener("submit",async e=>{e.preventDefault();try{const f=new FormData(e.currentTarget);await call("register_warranty_serial",{serial:f.get("serial"),productId:Number(f.get("product")),warehouseId:Number(f.get("warehouse")),documentTime:Math.floor(Date.now()/1000)});e.currentTarget.reset();showMessage("Đã ghi serial nhập kho.");}catch(err){showError(err);}});
-document.querySelector("#serial-sale-form").addEventListener("submit",async e=>{e.preventDefault();try{const f=new FormData(e.currentTarget),sale=sales.find(x=>x.id===Number(f.get("saleId")));if(!sale)throw new Error("Không tìm thấy phiếu bán.");await call("sell_warranty_serial",{serial:f.get("serial"),saleId:sale.id,customerId:Number(f.get("customer")),saleTime:sale.document_time});e.currentTarget.reset();showMessage("Đã gắn serial với phiếu bán.");}catch(err){showError(err);}});
-document.querySelector("#serial-lookup-form").addEventListener("submit",async e=>{e.preventDefault();try{const f=new FormData(e.currentTarget),s=await call("lookup_warranty_serial",{serial:f.get("serial")});document.querySelector("#serial-result").innerHTML=s?`<article>${esc(s.serial)} · ${esc(s.product_code)} · ${esc(s.status)} · ${s.sale_id?`Phiếu bán #${s.sale_id} · ${esc(s.customer_name)} · ${new Date(s.sale_time*1000).toLocaleString("vi-VN")}`:"Chưa bán"}</article>`:"<article>Không tìm thấy serial.</article>";}catch(err){showError(err);}});
+document.querySelector("#serial-intake-form").addEventListener("submit",async e=>{e.preventDefault();try{const f=new FormData(e.currentTarget);await call("register_warranty_serial",{serial:f.get("serial"),productId:Number(f.get("product")),warehouseId:Number(f.get("warehouse")),documentTime:Math.floor(Date.now()/1000)});e.currentTarget.reset();showMessage("Đã ghi số sê-ri nhập kho.");}catch(err){showError(err);}});
+document.querySelector("#serial-sale-form").addEventListener("submit",async e=>{e.preventDefault();try{const f=new FormData(e.currentTarget),sale=sales.find(x=>x.id===Number(f.get("saleId")));if(!sale)throw new Error("Không tìm thấy phiếu bán.");await call("sell_warranty_serial",{serial:f.get("serial"),saleId:sale.id,customerId:Number(f.get("customer")),saleTime:sale.document_time});e.currentTarget.reset();showMessage("Đã gắn số sê-ri với phiếu bán.");}catch(err){showError(err);}});
+document.querySelector("#serial-lookup-form").addEventListener("submit",async e=>{e.preventDefault();try{const f=new FormData(e.currentTarget),s=await call("lookup_warranty_serial",{serial:f.get("serial")});document.querySelector("#serial-result").innerHTML=s?`<article>${esc(s.serial)} · ${esc(s.product_code)} · ${esc(({available:"Có thể bán",sold:"Đã bán",returned:"Đã trả lại",cancelled:"Đã hủy"})[s.status]||"Chưa xác định trạng thái")} · ${s.sale_id?`Phiếu bán #${s.sale_id} · ${esc(s.customer_name)} · ${new Date(s.sale_time*1000).toLocaleString("vi-VN")}`:"Chưa bán"}</article>`:"<article>Không tìm thấy số sê-ri.</article>";}catch(err){showError(err);}});
 document.addEventListener("click",async e=>{const b=e.target;try{if(b.dataset.confirmTransfer){await call("confirm_transfer_receipt",{id:Number(b.dataset.confirmTransfer),documentTime:Math.floor(Date.now()/1000)});showMessage("Đã xác nhận nhận hàng; xác nhận đang chờ đồng bộ.");await refresh();}if(b.dataset.cancelTransfer){await call("cancel_transfer",{id:Number(b.dataset.cancelTransfer),documentTime:Math.floor(Date.now()/1000)});showMessage("Đã hủy phiếu chuyển bằng bút toán đảo.");await refresh();}}catch(err){showError(err);}});
 async function loadUnits(id){const rows=await call("list_units",{productId:id});document.querySelector("#units").innerHTML=rows.map(u=>`<article>${esc(u.name)} · ${u.numerator}/${u.denominator} đơn vị gốc ${u.is_base?"· Đơn vị gốc":""}</article>`).join("");}
 document.querySelector("#unit-form [name=product]").addEventListener("change",e=>e.target.value?loadUnits(Number(e.target.value)).catch(showError):document.querySelector("#units").replaceChildren());
 document.querySelector("#purchase-line-form [name=product]").addEventListener("change",async e=>{try{const form=e.currentTarget.form,id=Number(e.target.value);if(!id){form.elements.unit.innerHTML="<option value=''>Đơn vị nhập</option>";return;}const [units,defaultWarehouse]=await Promise.all([call("list_units",{productId:id}),call("resolve_product_warehouse",{productId:id})]);form.elements.unit.innerHTML=units.map(u=>`<option value="${u.id}" data-n="${u.numerator}" data-d="${u.denominator}">${esc(u.name)} · ${u.numerator}/${u.denominator}</option>`).join("");warehouseOptions(form.elements.warehouse,"Chọn kho",defaultWarehouse??"");}catch(err){showError(err);}});
-document.querySelector("#add-purchase-line").addEventListener("click",()=>{try{const f=document.querySelector("#purchase-line-form"),u=f.elements.unit.selectedOptions[0],paid=parseMilli(f.elements.paidQuantity.value),free=parseMilli(f.elements.freeQuantity.value||"0"),n=Number(u.dataset.n),d=Number(u.dataset.d);const toBase=q=>{const numerator=BigInt(q)*BigInt(n);if(numerator%BigInt(d)!==0n)throw new Error("Quy đổi không chính xác tới 0,001 đơn vị gốc.");const out=numerator/BigInt(d);if(out>BigInt(Number.MAX_SAFE_INTEGER))throw new Error("Số lượng quá lớn.");return Number(out);};const goodsValue=Number(f.elements.goodsValue.value);if(!Number.isSafeInteger(goodsValue)||goodsValue<0)throw new Error("Tiền hàng phải là số nguyên đồng không âm.");if(paid<=0)throw new Error("SL mua phải lớn hơn 0.");const product=products.find(p=>p.id===Number(f.elements.product.value));purchaseDraft.push({product_id:product.id,warehouse_id:Number(f.elements.warehouse.value),paid_quantity:toBase(paid),free_quantity:toBase(free),goods_value:goodsValue,value_weight:goodsValue,label:`${product.code} · mua ${f.elements.paidQuantity.value}, tặng ${f.elements.freeQuantity.value||"0"}`});renderPurchaseDraft();}catch(err){showError(err);}});
+document.querySelector("#add-purchase-line").addEventListener("click",()=>{try{const f=document.querySelector("#purchase-line-form"),u=f.elements.unit.selectedOptions[0],paid=parseMilli(f.elements.paidQuantity.value),free=parseMilli(f.elements.freeQuantity.value||"0"),n=Number(u.dataset.n),d=Number(u.dataset.d);const toBase=q=>{const numerator=BigInt(q)*BigInt(n);if(numerator%BigInt(d)!==0n)throw new Error("Quy đổi không chính xác tới 0,001 đơn vị gốc.");const out=numerator/BigInt(d);if(out>BigInt(Number.MAX_SAFE_INTEGER))throw new Error("Số lượng quá lớn.");return Number(out);};const goodsValue=Number(f.elements.goodsValue.value);if(!Number.isSafeInteger(goodsValue)||goodsValue<0)throw new Error("Tiền hàng phải là số nguyên đồng không âm.");if(paid<=0)throw new Error("Số lượng mua phải lớn hơn 0.");const product=products.find(p=>p.id===Number(f.elements.product.value));purchaseDraft.push({product_id:product.id,warehouse_id:Number(f.elements.warehouse.value),paid_quantity:toBase(paid),free_quantity:toBase(free),goods_value:goodsValue,value_weight:goodsValue,label:`${product.code} · mua ${f.elements.paidQuantity.value}, tặng ${f.elements.freeQuantity.value||"0"}`});renderPurchaseDraft();}catch(err){showError(err);}});
 function renderPurchaseDraft(){document.querySelector("#purchase-draft").innerHTML=purchaseDraft.map((l,i)=>`<article>${esc(l.label)} · ${esc(warehouses.find(w=>w.id===l.warehouse_id)?.name??"")} <span class="money">${l.goods_value.toLocaleString("vi-VN")} đ</span> <button class="secondary" data-remove-purchase-line="${i}">Bỏ dòng</button></article>`).join("");}
 document.querySelector("#purchase-form").addEventListener("submit",async e=>{e.preventDefault();try{if(!purchaseDraft.length)throw new Error("Thêm ít nhất một dòng hàng.");const f=new FormData(e.currentTarget),number=name=>{const n=Number(f.get(name));if(!Number.isSafeInteger(n)||n<0)throw new Error("Các khoản tiền phải là số nguyên đồng không âm.");return n;};await call("create_purchase",{supplierId:Number(document.querySelector("#purchase-line-form [name=supplier]").value),documentTime:Math.floor(Date.now()/1000),basis:f.get("basis"),freight:number("freight"),discount:number("discount"),paid:number("paid"),lines:purchaseDraft.map(({label,...line})=>line)});purchaseDraft=[];renderPurchaseDraft();showMessage("Đã ghi phiếu nhập, cập nhật tồn kho và công nợ nhà cung cấp.");await refresh();}catch(err){showError(err);}});
 document.querySelector("#customer-form").addEventListener("submit",async e=>{e.preventDefault();try{const f=new FormData(e.currentTarget);await call("save_customer",{id:null,code:f.get("code"),name:f.get("name"),kind:f.get("kind")});e.currentTarget.reset();showMessage("Đã lưu khách hàng.");await refresh();}catch(err){showError(err);}});
@@ -922,8 +969,8 @@ document.querySelector("#invoice-print").addEventListener("click",()=>{const fra
 document.querySelector("#invoice-close").addEventListener("click",()=>{document.querySelector("#invoice-preview-panel").hidden=true;});
 document.querySelector("#period-refresh").addEventListener("click",async()=>{try{
   const s=await call("period_status");
-  const label=s.source==="server_cache"?`Máy chủ quản lý khóa kỳ · bản sao trên máy trạm · cập nhật ${s.snapshot_at?invoiceDate(s.snapshot_at):"chưa có snapshot hoàn chỉnh"}. Máy trạm không được đóng/mở kỳ.`:"Trạng thái khóa kỳ tại máy chủ / máy độc lập.";
-  document.querySelector("#period-list").innerHTML=`<p>${esc(label)}</p>`+s.periods.map(p=>`<article>${esc(p.period_key)} · ${p.status==="closed"?"Đã khóa":"Đang mở"} · [${invoiceDate(p.from_ts)}, ${invoiceDate(p.to_ts)})</article>`).join("")+(s.periods.length?"":"<p>Chưa có kỳ trong nguồn trạng thái này.</p>");
+  const label=s.source==="server_cache"?`Máy chủ quản lý khóa kỳ · bản sao trên máy trạm · cập nhật ${s.snapshot_at?invoiceDate(s.snapshot_at):"chưa nhận đủ dữ liệu từ máy chủ"}. Máy trạm không được đóng/mở kỳ.`:"Trạng thái khóa kỳ tại máy chủ / máy độc lập.";
+  document.querySelector("#period-list").innerHTML=`<p>${esc(label)}</p>`+s.periods.map(p=>`<article>${esc(p.period_key)} · ${p.status==="closed"?"Đã khóa":"Đang mở"} · Từ ${invoiceDate(p.from_ts)} đến trước ${invoiceDate(p.to_ts)}</article>`).join("")+(s.periods.length?"":"<p>Chưa có kỳ nào được ghi nhận trong dữ liệu này.</p>");
 }catch(err){showError(err);}});
 let reviewedImport=null, importRevision=0, importFileRead=0;
 function invalidateImport() {
@@ -952,7 +999,7 @@ document.querySelector("#import-file").addEventListener("change",async event=>{
     if(read===importFileRead)button.disabled=false;
   }
 });
-function renderImport(r){document.querySelector("#import-result").innerHTML=`<p>${r.dry_run?"Xem trước, chưa ghi":"Kết quả ghi / thử lại"} · Dòng hợp lệ: ${r.accepted_rows} · Đã ghi lần này: ${r.imported_rows} · Bỏ qua: ${r.skipped_rows} · Lỗi: ${r.errors.length}</p>`+r.errors.map(e=>`<article class="error">Dòng ${e.row}: ${esc(e.message)}</article>`).join("");}
+function renderImport(r){document.querySelector("#import-result").innerHTML=`<p>${r.dry_run?"Xem trước, chưa ghi":"Kết quả ghi / thử lại"} · Dòng hợp lệ: ${r.accepted_rows} · Đã ghi lần này: ${r.imported_rows} · Bỏ qua: ${r.skipped_rows} · Lỗi: ${r.errors.length}</p>`+r.errors.map(e=>`<article class="error">Dòng ${e.row}: ${esc(userMessage(e.message))}</article>`).join("");}
 document.querySelector("#import-form").addEventListener("submit",async event=>{
   event.preventDefault();
   if(document.querySelector("#import-form button").disabled)return;
@@ -984,14 +1031,14 @@ document.querySelector("#ageing-form").addEventListener("submit",async e=>{
     const report=await call(f.get("kind")==="supplier"?"supplier_ageing_report":"customer_ageing_report",{asOf});
     const cached=report.status!=="complete";
     const status=cached?'<p><strong>Chưa đủ dữ liệu thời gian thực</strong> · '+(report.status==="incomplete"?'Chưa hoàn tất đối soát':'Bản sao có thể đã cũ')+'</p>':'<p>Dữ liệu tại máy chủ / máy độc lập.</p>';
-    const snapshot=report.snapshot_at==null?'':`<p>Ảnh chụp máy chủ: ${esc(new Date(report.snapshot_at*1000).toLocaleString("vi-VN"))}. Số liệu bên dưới chỉ thuộc ảnh chụp này.</p>`;
+    const snapshot=report.snapshot_at==null?'':`<p>Dữ liệu máy chủ được lưu lúc: ${esc(new Date(report.snapshot_at*1000).toLocaleString("vi-VN"))}. Số liệu bên dưới chỉ phản ánh bản dữ liệu đã lưu này.</p>`;
     const rows=report.rows.filter(r=>!cached||r.total>0);
-    result.innerHTML='<p>Số dư tuổi nợ đến cuối ngày đã chọn (giờ Việt Nam). Chỉ tính phát sinh và đảo/hủy có hiệu lực đến mốc này. Chưa có hạn riêng thì dùng ngày phát sinh.</p>'+status+(report.reasons||[]).map(r=>`<p>${esc(r)}</p>`).join("")+snapshot+
-      `<p><strong>Tổng${cached?' trong ảnh chụp':''}: ${report.total==null?'Chưa đủ dữ liệu để kết luận':money(report.total)}</strong></p>`+
-      rows.map(r=>`<article>${esc(r.code)} · ${esc(r.name)}<span class="money">Tổng: ${money(r.total)}</span>${r.buckets.filter(b=>!cached||b.amount>0).map(b=>`<span class="money">${esc(b.label)}: ${money(b.amount)}</span>`).join("")}</article>`).join("");
+    result.innerHTML='<p>Số dư tuổi nợ đến cuối ngày đã chọn (giờ Việt Nam). Chỉ tính phát sinh và đảo/hủy có hiệu lực đến mốc này. Chưa có hạn riêng thì dùng ngày phát sinh.</p>'+status+(report.reasons||[]).map(r=>`<p>${esc(userMessage(r))}</p>`).join("")+snapshot+
+      `<p><strong>Tổng${cached?' trong bản dữ liệu đã lưu':''}: ${report.total==null?'Chưa đủ dữ liệu để kết luận':money(report.total)}</strong></p>`+
+      rows.map(r=>`<article>${esc(r.code)} · ${esc(r.name)}<span class="money">Tổng: ${money(r.total)}</span>${r.buckets.filter(b=>!cached||b.amount>0).map(b=>`<span class="money">${esc(ageLabels.get(b.label)||"Chưa xác định nhóm tuổi nợ")}: ${money(b.amount)}</span>`).join("")}</article>`).join("");
   }catch(err){result.innerHTML=`<p><strong>Chưa đủ dữ liệu tuổi nợ.</strong> ${esc(errorText(err))}</p>`;showError(err);}
 });
-document.querySelector("#audit-refresh").addEventListener("click",async()=>{try{const rows=await call("list_audit_log");document.querySelector("#audit-list").innerHTML=rows.map(r=>`<article>${invoiceDate(r.occurred_at)} · ${esc(r.actor_name)} (${esc(r.actor_role)}) · Máy ${esc(r.machine_id)} · ${esc(r.action)} · ${esc(r.object_type)} ${esc(r.object_id)}<small>${esc(r.metadata)}</small></article>`).join("")||"Chưa có sự kiện.";}catch(err){showError(err);}});
+document.querySelector("#audit-refresh").addEventListener("click",async()=>{try{const rows=await call("list_audit_log");document.querySelector("#audit-list").innerHTML=rows.map(r=>`<article>${invoiceDate(r.occurred_at)} · ${esc(r.actor_name)} (${esc(auditLabels[r.actor_role]||"Chưa xác định quyền")}) · Máy ${esc(r.machine_id)} · ${esc(auditLabels[r.action]||"Thao tác khác")} · ${esc(auditLabels[r.object_type]||"Đối tượng khác")} · Mã tham chiếu: ${esc(r.object_id)}<small>${esc(auditDetail(r.metadata))}</small></article>`).join("")||"Chưa có sự kiện.";}catch(err){showError(err);}});
 document.querySelector("#serial-sale-form [name=saleId]").addEventListener("change",e=>{const sale=sales.find(s=>s.id===Number(e.target.value));if(sale){const select=document.querySelector("#serial-sale-form [name=customer]");select.value=String(sale.customer_id);updateSelectValue(select);}});
 document.querySelector("#invoice-store-form").addEventListener("submit",e=>{e.preventDefault();const f=new FormData(e.currentTarget);localStorage.setItem("wise-store-name",f.get("store").trim());localStorage.setItem("wise-store-footer",f.get("footer").trim());showStoreName();if(previewSale)printInvoice(previewSale,document.querySelector("#invoice-paper").value);showMessage("Đã lưu cấu hình in trên máy này.");});
 document.querySelector("#invoice-store-form [name=store]").value=localStorage.getItem("wise-store-name")||"";
@@ -1034,7 +1081,7 @@ document.querySelector("#expense-form").addEventListener("submit",async e=>{
     const f=new FormData(e.currentTarget),memo=String(f.get("memo")||"").trim();
     if(!memo)throw new Error("Nhập diễn giải chi phí.");
     const id=await call("create_expense",{expenseType:f.get("expenseType"),expenseTime:businessTime(f.get("expenseTime")),amount:positiveDong(f.get("amount")),memo});
-    e.currentTarget.reset();result.textContent=`Đã ghi chi phí #${id}. Giá trị và chi phí kỳ do backend ghi nhận; chờ máy chủ xác nhận nếu đang dùng máy trạm.`;
+    e.currentTarget.reset();result.textContent=`Đã ghi chi phí #${id}. Chờ máy chủ xác nhận nếu đang dùng máy trạm.`;
     showMessage(result.textContent);
   }catch(err){result.textContent=`Chưa ghi được chi phí: ${errorText(err)}`;showError(err);}finally{savingExpense=false;document.querySelector("#expense-form button").disabled=false;}
 });

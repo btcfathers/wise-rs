@@ -55,7 +55,7 @@
           <span>Quản lý doanh nghiệp</span>
           <span id="sidebar-store"></span>
         </div>
-        <nav id="module-nav" aria-label="Module nghiệp vụ">
+        <nav id="module-nav" aria-label="Các mục nghiệp vụ">
           <button type="button" data-module="overview" aria-controls="module-overview" aria-current="page">Tổng quan<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 3h7v8H3z M14 3h7v5h-7z M3 15h7v6H3z M14 12h7v9h-7z"/></svg></button>
           <button type="button" data-module="sales" aria-controls="module-sales" aria-current="false">Bán hàng<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 8h16l1 11q0 2-2 2H5q-2 0-2-2z M8 10V7a4 4 0 0 1 8 0v3"/></svg></button>
           <button type="button" data-module="inventory" aria-controls="module-inventory" aria-current="false">Kho<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2 21V8l10-5 10 5v13H2Z M6 21V10h12v11 M6 14h12 M6 17.5h12"/></svg></button>
@@ -177,19 +177,19 @@
                 </form>
               </section>
               <section class="card">
-                <h2>Serial sau bán và bảo hành</h2>
+                <h2>Số sê-ri sau bán và bảo hành</h2>
                 <form id="serial-sale-form" class="product-form">
-                  <label>Serial<input name="serial" required placeholder="Serial"></label>
+                  <label>Số sê-ri<input name="serial" required placeholder="Số sê-ri"></label>
                   <label>Hóa đơn <select name="saleId" required></select></label>
                   <label>Khách hàng<select name="customer" required><option value="">Khách hàng</option></select></label>
-                  <button>Gắn serial với phiếu bán</button>
+                  <button>Gắn số sê-ri với phiếu bán</button>
                 </form>
                 <form id="serial-lookup-form">
-                  <label>Serial<input name="serial" required placeholder="Tra cứu serial bảo hành"></label>
+                  <label>Số sê-ri<input name="serial" required placeholder="Tra cứu số sê-ri bảo hành"></label>
                   <button>Tra cứu</button>
                 </form>
                 <div id="serial-result" class="catalog-list"></div>
-                <p>Serial chỉ được ghi nhận cục bộ, chưa nhân bản qua đồng bộ. Đối soát tại máy ghi nhận.</p>
+                <p>Số sê-ri chỉ được lưu trên máy đã ghi nhận, chưa chia sẻ sang máy khác. Tra cứu và đối chiếu tại máy đó.</p>
               </section>
               <section class="card">
                 <h2>Khách trả hàng / hàng thừa công trình</h2>
@@ -199,7 +199,7 @@
                   <label>Mặt hàng<select name="product" required><option value="">Mặt hàng</option></select></label>
                   <label>Kho nhận / nhập<select name="warehouse" required><option value="">Kho nhận hàng tốt</option></select></label>
                   <label>Số lượng (tối đa 3 chữ số lẻ)<input name="quantity" required inputmode="decimal" placeholder="Số lượng trả"></label>
-                  <label>ID dòng phiếu bán gốc (tùy chọn)<input name="saleLine" type="number" min="1" step="1" placeholder="ID dòng gốc"></label>
+                  <label>Mã dòng hàng trên phiếu bán gốc (tùy chọn)<input name="saleLine" type="number" min="1" step="1" placeholder="Mã dòng hàng gốc"></label>
                   <label><input name="damaged" type="checkbox"> Hỏng / xước</label>
                   <button>Ghi phiếu trả</button>
                 </form>
@@ -255,12 +255,12 @@
               <form id="unit-form">
                 <label>Mặt hàng<select name="product" required><option value="">Chọn mặt hàng</option></select></label>
                 <label>Tên đơn vị<input name="name" required placeholder="Tên đơn vị"></label>
-                <label>Tử số quy đổi (đơn vị gốc)<input name="numerator" required type="number" min="1" placeholder="Ví dụ: 100"></label>
-                <label>Mẫu số quy đổi<input name="denominator" value="1" required type="number" min="1" aria-label="Mẫu số"></label>
+                <label>Số đơn vị gốc sau quy đổi<input name="numerator" required type="number" min="1" placeholder="Ví dụ: 100"></label>
+                <label>Số đơn vị cần quy đổi<input name="denominator" value="1" required type="number" min="1" aria-label="Số đơn vị cần quy đổi"></label>
                 <button>Thêm đơn vị</button>
               </form>
               <div id="units" class="catalog-list"></div>
-              <p>Đơn vị gốc có hệ số 1. Quy đổi dùng tử số / mẫu số chính xác; số lượng tối đa 3 chữ số thập phân.</p>
+              <p>Ví dụ: 1 cuộn bằng 100 mét thì nhập 100 đơn vị gốc và 1 đơn vị cần quy đổi. Số lượng có tối đa 3 chữ số thập phân.</p>
             </section>
             <section class="card" id="transfers-returns">
               <h2>Chuyển kho</h2>
@@ -275,12 +275,12 @@
               <div id="transfers" class="catalog-list"></div>
             </section>
             <section class="card">
-              <h2>Serial nhập kho</h2>
+              <h2>Số sê-ri nhập kho</h2>
               <form id="serial-intake-form" class="product-form">
-                <label>Serial<input name="serial" required placeholder="Serial"></label>
+                <label>Số sê-ri<input name="serial" required placeholder="Số sê-ri"></label>
                 <label>Mặt hàng<select name="product" required><option value="">Mặt hàng</option></select></label>
                 <label>Kho nhận / nhập<select name="warehouse" required><option value="">Kho nhập</option></select></label>
-                <button>Ghi serial nhập kho</button>
+                <button>Ghi số sê-ri nhập kho</button>
               </form>
             </section>
             <section class="card">
@@ -376,7 +376,7 @@
             </section>
             <section class="card">
               <h2>Thu tiền khách hàng</h2>
-              <p>Mỗi phiếu gắn với một chứng từ đã ghi trên máy này. Không dùng cho nợ đầu kỳ. Backend chặn vượt dư; công nợ máy trạm có thể còn tạm tính.</p>
+              <p>Mỗi phiếu gắn với một chứng từ đã ghi trên máy này. Không dùng cho nợ đầu kỳ. Số tiền không được vượt quá số nợ còn lại; công nợ máy trạm có thể còn tạm tính.</p>
               <form id="customer-payment-form">
                 <label>Hóa đơn bán gốc<select name="saleId" required><option value="">Chưa có chứng từ</option></select></label>
                 <label>Thời gian (giờ Việt Nam)<input name="paymentTime" type="datetime-local" required step="1"></label>
@@ -386,12 +386,12 @@
             </section>
             <section class="card">
               <h2>Trả tiền nhà cung cấp</h2>
-              <p>Mỗi phiếu gắn với một chứng từ đã ghi trên máy này. Không dùng cho nợ đầu kỳ. Backend chặn vượt dư; công nợ máy trạm có thể còn tạm tính.</p>
+              <p>Mỗi phiếu gắn với một chứng từ đã ghi trên máy này. Không dùng cho nợ đầu kỳ. Số tiền không được vượt quá số nợ còn lại; công nợ máy trạm có thể còn tạm tính.</p>
               <form id="supplier-payment-form">
                 <label>Phiếu nhập gốc<select name="purchaseId" required><option value="">Chưa có chứng từ</option></select></label>
                 <label>Thời gian (giờ Việt Nam)<input name="paymentTime" type="datetime-local" required step="1"></label>
                 <label>Số tiền (đ)<input name="amount" type="number" required min="1" step="1"></label>
-                <button>Ghi phiếu trả NCC</button>
+                <button>Ghi phiếu trả nhà cung cấp</button>
               </form>
             </section>
           </div>
@@ -413,7 +413,7 @@
                 <button>Ghi chi phí</button>
               </form>
               <p id="expense-result" role="status"></p>
-              <p>Chưa có lệnh liệt kê chi phí; màn hình này chỉ ghi phiếu và báo kết quả của lần ghi.</p>
+              <p>Màn hình này chỉ ghi chi phí và báo kết quả từng lần ghi; chưa hỗ trợ xem danh sách chi phí.</p>
             </section>
           </div>
           <div id="module-reports" class="module-screen" data-module-screen="reports" aria-label="Báo cáo" hidden>
@@ -423,7 +423,7 @@
             </section>
             <section class="card" id="period-reports">
               <h2>Báo cáo theo kỳ</h2>
-              <p>Báo cáo từ dữ liệu trên máy này, có thể tạm tính khi chưa đồng bộ đủ. Khoảng ngày theo giờ Việt Nam: từ đầu ngày bắt đầu đến hết ngày kết thúc. Giá trị do backend trả về.</p>
+              <p>Báo cáo từ dữ liệu trên máy này, có thể tạm tính khi chưa đồng bộ đủ. Khoảng ngày theo giờ Việt Nam: từ đầu ngày bắt đầu đến hết ngày kết thúc.</p>
               <form id="report-form">
                 <label>Từ ngày<input name="from" type="date" required></label>
                 <label>Đến ngày<input name="to" type="date" required></label>
@@ -439,7 +439,7 @@
             <section class="card">
               <h2>Kết nối và đồng bộ</h2>
               <p id="sync-server-status" aria-live="polite">Chưa mở máy chủ đồng bộ.</p>
-              <label>Địa chỉ máy chủ (IP Tailscale:cổng)<input id="sync-server-addr" placeholder="100.x.x.x:8787"></label>
+              <label>Địa chỉ máy chủ trong mạng nội bộ an toàn (địa chỉ:cổng)<input id="sync-server-addr" placeholder="Địa chỉ và cổng do người quản lý cung cấp"></label>
               <button id="sync-now" type="button">Đồng bộ ngay</button>
               <button id="sync-serve" type="button">Mở máy chủ đồng bộ</button>
               <p id="system-sync-summary">Chưa có trạng thái đồng bộ.</p>
@@ -450,19 +450,19 @@
               <div id="period-list" class="catalog-list" aria-live="polite"></div>
             </section>
             <section class="card">
-              <h2>Import CSV và thử lại dòng lỗi</h2>
+              <h2>Nhập dữ liệu từ CSV và thử lại dòng lỗi</h2>
               <form id="import-form">
                 <label>Loại <select name="kind"><option value="customer_debts">Nợ khách hàng</option><option value="supplier_debts">Nợ nhà cung cấp</option><option value="products">Mặt hàng</option><option value="customers">Khách hàng</option><option value="suppliers">Nhà cung cấp</option></select></label>
                 <label>Chọn tệp CSV từ máy<input id="import-file" type="file" accept=".csv,text/csv"></label>
-                <label>Nội dung CSV có tiêu đề <textarea name="csv" rows="6" required></textarea></label>
+                <label>Nội dung CSV có hàng tên cột <textarea name="csv" rows="6" required></textarea></label>
                 <button>Xem trước, kiểm tra từng dòng</button>
               </form>
-              <button id="import-retry" type="button" disabled>Ghi / thử lại nguồn lỗi đã xem trước</button>
+              <button id="import-retry" type="button" disabled>Ghi / thử lại dòng lỗi đã xem trước</button>
               <div id="import-result" class="catalog-list" aria-live="polite"></div>
-              <p>Xem trước trước khi ghi. Nợ: source_id,code,amount,debt_date; giữ nguyên source_id khi thử lại. Ngày YYYY-MM-DD, tiền nguyên đồng. Excel thật đang HOLD.</p>
+              <p>Xem trước và kiểm tra từng dòng trước khi ghi. Với công nợ, bốn cột lần lượt là mã nguồn, mã khách hoặc mã nhà cung cấp, số tiền và ngày phát sinh. Giữ nguyên tên cột theo mẫu CSV; giữ nguyên mã nguồn của từng khoản nợ khi thử lại để tránh ghi trùng. Ngày dạng năm-tháng-ngày, ví dụ 2027-01-01; số tiền là số nguyên đồng lớn hơn 0. Chưa hỗ trợ nhập trực tiếp tệp Excel; hãy xuất sang CSV đúng mẫu trước khi chọn tệp.</p>
             </section>
             <section class="card">
-              <h2>Nhật ký kiểm toán</h2>
+              <h2>Nhật ký hoạt động</h2>
               <button id="audit-refresh" type="button">Đọc nhật ký</button>
               <div id="audit-list" class="catalog-list" aria-live="polite"></div>
             </section>
@@ -476,7 +476,7 @@
             </section>
             <section class="card">
               <h2>Sao lưu</h2>
-              <p>Chỉ Giám đốc được xem và sao lưu; backend kiểm tra quyền. Dùng thư mục đã cấu hình, không khôi phục trong màn hình này.</p>
+              <p>Chỉ Giám đốc được xem trạng thái và tạo bản sao lưu. Bản sao lưu được lưu vào thư mục đã chọn trước đó. Màn hình này chưa hỗ trợ khôi phục dữ liệu.</p>
               <button id="backup-status" type="button" class="secondary">Xem trạng thái sao lưu</button>
               <button id="backup-now" type="button">Sao lưu ngay</button>
               <p id="backup-result" role="status">Chưa đọc trạng thái sao lưu.</p>
@@ -487,7 +487,7 @@
           <summary>Trạng thái trên máy này</summary>
           <p id="sync-summary">Đang đọc trạng thái đồng bộ…</p>
           <p id="negative-stock-summary">Chưa có dữ liệu đối soát tồn âm.</p>
-          <p>Giá vốn và công nợ còn tạm tính khi chưa đối soát đủ với máy chủ. Không suy ra kết nối hiện tại từ lần đồng bộ trước.</p>
+          <p>Giá vốn và công nợ còn tạm tính khi chưa đối soát đủ với máy chủ. Lần đồng bộ trước không cho biết máy hiện còn kết nối hay không.</p>
         </details>
       </div>
     </main>

@@ -10,6 +10,636 @@ let warehouses = [], groups = [], products = [];
 let suppliers = [], purchaseDraft = [], customers = [], productPrices = [], saleDraft = [], editingSaleId = null, sales = [];
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
 const call = async (command, args = {}) => { if (!invoke) throw new Error("Không có cầu nối với ứng dụng WISE. Hãy mở lại WISE; bạn có thể chọn lại vai trò máy."); return invoke(command, args); };
+// Use the same read-only reports as the Reports module. Vietnam has a fixed UTC+7 offset.
+let overviewRequest = 0;
+const dashboard = document.querySelector("#overview-data");
+const overviewStamp = document.querySelector("#overview-stamp");
+const metricNames = {revenue:"Doanh thu",profit:"Lợi nhuận",expenses:"Chi phí",returns:"Trả hàng"};
+let overviewSnapshot = null;
+let balanceFocus = null, chartFocus = null;
+const detailPanel = document.querySelector("#metric-detail");
+const detailContent = document.querySelector("#metric-content");
+
+// Ageing includes its cutoff second. Stock movement excludes the upper bound.
+const ageLabels = new Map([["chua_den_han","Chưa đến hạn / thiếu ngày"],["1-30","1–30 ngày"],
+  ["31-60","31–60 ngày"],["61-90","61–90 ngày"],["tren_90","Trên 90 ngày"]]);
+const sumDong = (rows,key) => rows.reduce((n,row)=>n+BigInt(row[key]),0n);
+const positiveDongOrZero = n => Number.isSafeInteger(n) && n>=0;
+
+function debtBalance(report) {
+  const unknown = {total:null,rows:[],note:"Chưa đủ dữ liệu công nợ."};
+  if (!report || !["complete","stale","incomplete"].includes(report.status)) return unknown;
+  const cached = report.status !== "complete";
+  const reasons = Array.isArray(report.reasons) ? report.reasons.join(" ") : "";
+  unknown.note += " "+reasons;
+  if (cached && (!report.snapshot_id || !Number.isSafeInteger(report.snapshot_at) || !report.total)) return unknown;
+  if (!positiveDongOrZero(report.total) || !Array.isArray(report.rows)) return unknown;
+  for (const row of report.rows) {
+    if (!positiveDongOrZero(row?.total) || !Array.isArray(row.buckets) ||
+      row.buckets.some(b=>!ageLabels.has(b?.label) || !positiveDongOrZero(b.amount)) ||
+      sumDong(row.buckets,"amount")!==BigInt(row.total)) return unknown;
+  }
+  if (sumDong(report.rows,"total")!==BigInt(report.total)) return unknown;
+  const note = cached ? (report.status==="stale"?"Bản sao":"Chưa đối soát đủ · Bản sao")+
+    " máy chủ "+ictDate(report.snapshot_at)+" "+ictClock(report.snapshot_at)+" (giờ Việt Nam)" : "";
+  return {total:BigInt(report.total),rows:report.rows.filter(r=>r.total>0).sort((a,b)=>b.total-a.total),note,reasons};
+}
+
+function stockBalance(rows) {
+  if (!Array.isArray(rows)) return null;
+  const groups = new Map();
+  for (const row of rows) {
+    if (!row || !["warehouse_id","opening_value","inbound_value","outbound_value","closing_value","closing_quantity_milli"]
+      .every(k=>Number.isSafeInteger(row[k]))) return null;
+    if (BigInt(row.opening_value)+BigInt(row.inbound_value)-BigInt(row.outbound_value)!==BigInt(row.closing_value)) return null;
+    if (!groups.has(row.warehouse_id)) groups.set(row.warehouse_id,{id:row.warehouse_id,name:row.warehouse_name,total:0n,rows:[]});
+    const group = groups.get(row.warehouse_id);
+    group.total += BigInt(row.closing_value);
+    group.rows.push(row);
+  }
+  const stores = [...groups.values()].sort((a,b)=>a.total>b.total?-1:a.total<b.total?1:0);
+  return {stores,total:sumDong(stores,"total")};
+}
+
+const loanKinds={rate:"Điều chỉnh lãi suất",draw:"Giải ngân",plan:"Lịch dự kiến",pay:"Thanh toán",accrue:"Ghi nhận lãi",reverse:"Đảo dòng cuối"};
+const loanForm=document.querySelector("#loan-form");
+const loanSelect=document.querySelector("#loan-select");
+const loanKind=document.querySelector("#loan-kind");
+const loanResult=document.querySelector("#loan-result");
+const loanUnavailable="Sổ vay chỉ có trên máy chủ hoặc máy độc lập. Máy trạm chưa đồng bộ nợ vay và lãi vay.";
+let loanView=null, loanGeneration=0, postingLoan=false;
+
+function costFields(r){
+  return Number.isSafeInteger(r?.interest_expense) && Number.isSafeInteger(r?.operating_expenses)
+    ? [["Chi phí hoạt động","operating_expenses"],["Lãi vay trong kỳ","interest_expense"],["Tổng chi phí","expenses"]]
+    : [["Chi phí kỳ","expenses"]];
+}
+function dueRows(report,to){
+  const upcomingEnd=(Math.floor((to-1+ictOffset)/daySeconds)+8)*daySeconds-ictOffset;
+  return report.rows.flatMap(l=>l.plan.map(p=>({...p,contract:l.contract,bank:l.bank})))
+    .sort((a,b)=>a.due-b.due).map(p=>({...p,status:p.due<to-1?"Quá hạn":p.due<upcomingEnd?"Trong 7 ngày":"Sắp tới"}));
+}
+function financePanel(report,range){
+  const header='<section class="card balance-panel finance-panel"><h2>Nợ tài chính · Vay ngân hàng</h2>';
+  if(!report?.available)return header+'<p>'+ (report ? loanUnavailable : "Chưa đọc được sổ vay. Hãy làm mới.")+'</p></section>';
+  const due=dueRows(report,range.to).filter(x=>x.status!=="Sắp tới");
+  const urgent=due.filter(x=>x.status==="Quá hạn").length;
+  const alert=due.length?`<p class="warning">${urgent} kỳ quá hạn · ${due.length-urgent} kỳ đến hạn trong 7 ngày</p>`:"";
+  return header+`<small>Cuối kỳ · ${ictDate(range.to-1)} · Lịch dự kiến không cộng vào số dư</small>
+    <button type="button" class="finance-summary" data-finance="report" aria-controls="metric-detail">
+    <span>Dư nợ gốc<b>${money(report.principal)}</b></span>
+    <span>Lãi chưa thanh toán<b>${money(report.interest)}</b></span>
+    <span>Chi phí lãi trong kỳ<b>${money(report.expense)} ›</b></span></button>${alert}</section>`;
+}
+function annualRate(bp){return (bp/100).toLocaleString("vi-VN")+"%";}
+function loanDetails(report,range){
+  const rows=report.rows;
+  const schedule=dueRows(report,range.to);
+  const penalties=schedule.reduce((sum,p)=>sum+BigInt(p.penalty||0),0n);
+  const changes=rows.flatMap(l=>(l.rates||[]).map(r=>[l.contract,ictDate(r.effective),annualRate(r.rate_bp),annualRate(r.extra_bp),annualRate(r.rate_bp+r.extra_bp)]));
+  const estimate=schedule.reduce((sum,p)=>sum+BigInt(p.interest),0n);
+  const events=rows.flatMap(l=>l.events.filter(e=>e.at>=range.from).map(e=>({...e,contract:l.contract}))).sort((a,b)=>b.at-a.at||b.id-a.id);
+  return '<h3>Hợp đồng và số dư</h3>'+reportTable([["Mã vay"],["Ngân hàng"],["Lịch trả"],["Đáo hạn"],["Gốc còn lại",true],["Lãi phải trả",true]],
+    rows.map(l=>[l.contract,l.bank,l.months?l.months+" kỳ · "+(l.rate_bp/100).toLocaleString("vi-VN")+"%/năm":"Thủ công",ictDate(l.maturity),money(l.principal),money(l.interest)]))+
+    (changes.length?'<h3>Lịch sử và mốc lãi suất</h3>'+reportTable([["Mã vay"],["Áp dụng từ"],["Lãi năm",true],["Phạt cộng thêm",true],["Lãi năm trên gốc quá hạn",true]],changes):"")+
+    '<h3>Lịch trả còn lại</h3><p>Lãi dự kiến <b>'+money(estimate)+'</b> · Trong đó phạt quá hạn <b>'+money(penalties)+'</b></p><p>Lãi phạt chỉ tính trên gốc quá hạn từ ngày sau hạn đến hết ngày đã qua. Đối chiếu với ngân hàng trước khi ghi chi phí.</p>'+
+    (schedule.length?reportTable([["Hạn"],["Mã vay"],["Kỳ"],["Gốc",true],["Lãi thường",true],["Phạt",true],["Tổng trả",true],["Dư gốc sau kỳ",true],["Trạng thái"]],
+      schedule.map(p=>[ictDate(p.due),p.contract,p.after?"Sau hạn":p.period||"—",money(p.principal),money(BigInt(p.interest)-BigInt(p.penalty||0)),money(p.penalty||0),money(BigInt(p.principal)+BigInt(p.interest)),p.remaining==null?"—":money(p.remaining),p.status])):"<p>Không có kỳ trả dự kiến còn lại.</p>")+
+    '<h3>Giao dịch và lịch đã ghi trong kỳ</h3>'+reportTable([["Ngày"],["Mã vay"],["Chứng từ"],["Nghiệp vụ"],["Gốc",true],["Lãi",true],["Diễn giải"]],
+      events.map(e=>[ictDate(e.at),e.contract,e.reference,loanKinds[e.kind],money(e.principal),money(e.interest),e.kind==="rate"?"Từ "+ictDate(e.due)+" · "+e.memo:e.memo]));
+}
+function openFinance(){
+  if(catalogApp.hidden || !overviewSnapshot?.finance?.available)return;
+  const {finance,range,stamp}=overviewSnapshot;
+  showModule("reports");
+  chartFocus={finance:true};
+  detailPanel.hidden=false;
+  document.querySelector("#period-reports").hidden=true;
+  document.querySelector("#screen-title").textContent="Báo cáo · Nợ tài chính";
+  detailContent.innerHTML=`<div class="metric-heading"><div><h2>Vay ngân hàng</h2><small>${esc(stamp)}</small></div>
+    <strong>${money(BigInt(finance.principal)+BigInt(finance.interest))}</strong></div>
+    <p>Tổng gốc và lãi còn phải trả cuối kỳ · Chi phí lãi trong kỳ ${money(finance.expense)}</p>`+loanDetails(finance,range);
+  document.querySelector("#metric-back").focus?.();
+}
+function configureLoan(){
+  const kind=loanKind.value;
+  const auto=kind==="draw" && document.querySelector("#loan-mode").value==="auto";
+  const visible={mode:kind==="draw",rate:auto||kind==="rate",extra:auto||kind==="rate",effective:kind==="rate",months:auto,first:auto,code:kind==="draw",select:kind!=="draw",bank:kind==="draw",time:kind!=="reverse",
+    due:!auto && ["draw","plan"].includes(kind),principal:["draw","plan","pay"].includes(kind),interest:["plan","pay","accrue"].includes(kind)};
+  for(const [name,show] of Object.entries(visible)){
+    const el=document.querySelector("#loan-"+name+"-wrap");
+    el.hidden=!show;
+    el.querySelector("input,select").disabled=!show;
+  }
+  const selected=loanView?.rows.find(l=>l.contract===loanSelect.value);
+  const last=selected?.events.at(-1);
+  const changing=kind==="rate";
+  if(changing || kind==="draw"){
+    document.querySelector("#loan-rate").value=changing&&selected?.months?String(selected.rate_bp/100):"";
+    document.querySelector("#loan-extra").value=changing&&selected?.months?String((selected.extra_bp||0)/100):"0";
+  }
+  const autoPlan=kind==="plan" && selected?.months>0;
+  const suggest=kind==="accrue" && selected?.months>0;
+  document.querySelector("#loan-post").disabled=!!autoPlan || (changing && !selected?.months);
+  document.querySelector("#loan-interest").value=suggest && selected.suggested?String(selected.suggested):"";
+  document.querySelector("#loan-due-label").textContent=kind==="plan"?"Ngày đến hạn":"Ngày đáo hạn";
+  document.querySelector("#loan-help").textContent={
+    rate:selected?.months?"Nhập lãi suất mới và phần phạt cộng thêm theo thông báo ngân hàng. Ví dụ lãi 10% + phạt 5% = 15%/năm trên gốc quá hạn. Kỳ trước ngày áp dụng giữ nguyên.":"Chọn khoản vay có lịch tự động.",
+    draw:auto?"Gốc chia đều, phần lẻ vào kỳ cuối. Lãi từng kỳ = dư gốc thực tế × lãi suất năm × số ngày / 365. Lãi phạt là phần cộng thêm trên gốc quá hạn. Để 0 nếu không áp dụng.":"Gốc vay không phải doanh thu. Ghi lãi suất và điều khoản trong diễn giải nếu cần.",
+    plan:autoPlan?"Khoản vay này đã có lịch tự động. Xem lịch trả bên dưới.":"Nhập theo lịch ngân hàng. Mỗi ngày hạn một dòng. Lịch dự kiến không làm phát sinh chi phí.",
+    accrue:suggest?"Lãi đến hạn chưa ghi đến hôm nay khoảng "+money(selected.suggested)+". Đối chiếu với ngân hàng và điều chỉnh nếu ghi cho ngày khác.":"Chỉ ghi phần lãi tính vào chi phí kỳ theo thông báo ngân hàng. Không nhập lãi vốn hóa hoặc ghi lại vào chi phí khác.",
+    pay:"Tách gốc và lãi. Ghi nhận lãi trước khi thanh toán. Trả nợ không làm phát sinh chi phí lần hai.",
+    reverse:last?"Đảo chứng từ "+last.reference+" · "+loanKinds[last.kind]+" tại ngày gốc. Bắt buộc nhập lý do.":"Chọn khoản vay cần đảo."
+  }[kind];
+  document.querySelector("#loan-post").textContent=kind==="plan"?"Lưu lịch":kind==="reverse"?"Đảo chứng từ":"Ghi sổ";
+}
+document.querySelector("#loan-mode").addEventListener("change",configureLoan);
+loanKind.addEventListener("change",configureLoan);
+loanSelect.addEventListener("change",configureLoan);
+function clearLoanView(){
+  loanGeneration++;
+  loanView=null;
+  loanForm.hidden=true;
+  loanForm.reset?.();
+  loanSelect.innerHTML="";
+  loanResult.textContent="";
+  for(const id of ["loan-current","loan-history","interest-summary"])document.querySelector("#"+id).innerHTML="";
+}
+async function readLoans(section){
+  const generation=++loanGeneration;
+  const dest=document.querySelector(section==="debt"?"#loan-current":"#interest-summary");
+  const range=overviewRange(Math.floor(Date.now()/1000),{kind:"month"});
+  loanForm.hidden=true;
+  loanView=null;
+  document.querySelector("#loan-history").innerHTML="";
+  dest.textContent="Đang đọc sổ vay…";
+  const data=activeMachineRole==="server"?await call("loan_report",{from:section==="debt"?0:range.from,to:range.to}).catch(()=>null):{available:false};
+  if(generation!==loanGeneration || catalogApp.hidden)return;
+  if(!data?.available){dest.textContent=data?loanUnavailable:"Không đọc được sổ vay.";return;}
+  if(section==="expenses"){
+    const lines=data.rows.flatMap(l=>l.events.filter(e=>e.kind==="accrue"&&e.at>=range.from).map(e=>[ictDate(e.at),l.contract,e.reference,money(e.interest)]));
+    dest.innerHTML=`<p>Tháng này · <b>${money(data.expense)}</b> · Đã tính trong tổng chi phí.</p>`+
+      reportTable([["Ngày"],["Khoản vay"],["Chứng từ"],["Lãi đã ghi",true]],lines);
+    return;
+  }
+  loanView=data;
+  dest.innerHTML=`<p>Dư gốc <b>${money(data.principal)}</b> · Lãi chưa trả <b>${money(data.interest)}</b></p>`;
+  const selected=loanSelect.value;
+  loanSelect.innerHTML='<option value="">Chọn khoản vay</option>'+data.rows.map(l=>`<option value="${esc(l.contract)}">${esc(l.contract)} · ${esc(l.bank)}</option>`).join("");
+  if(data.rows.some(l=>l.contract===selected))loanSelect.value=selected;
+  loanForm.hidden=false;
+  configureLoan();
+  document.querySelector("#loan-history").innerHTML=loanDetails(data,{from:0,to:range.to});
+}
+function loanInput(f,view){
+  const kind=f.get("kind");
+  const selected=view.rows.find(l=>l.contract===f.get("contract"));
+  const auto=kind==="draw" && f.get("mode")==="auto";
+  const amount=k=>f.get(k) && f.get(k)!=="0"?positiveDong(f.get(k)):0;
+  const entry={kind,contract:kind==="draw"?f.get("code"):selected?.contract,bank:f.get("bank")||"",
+    reference:f.get("reference"),memo:f.get("memo")||"",at:kind==="reverse"?0:businessTime(f.get("at")),
+    principal:amount("principal"),interest:amount("interest"),target:kind==="reverse"?selected?.last:0,
+    due:!auto && ["draw","plan"].includes(kind)?businessTime(f.get("due")+"T23:59:59"):0};
+  function parseRate(field){
+    const rate=String(f.get(field)??"").trim().replace(",",".");
+    if(!/^\d{1,3}(?:\.\d{1,2})?$/.test(rate))throw Error("Nhập lãi suất năm với tối đa hai chữ số thập phân.");
+    const [whole,part=""]=rate.split(".");
+    const bp=Number(whole)*100+Number(part.padEnd(2,"0"));
+    if(bp>10000)throw Error("Lãi suất không vượt quá 100%/năm.");
+    return bp;
+  }
+  if(auto||kind==="rate"){
+    entry.rate_bp=parseRate("rate");
+    entry.extra_bp=auto && f.get("extra")==null?0:parseRate("extra");
+  }
+  if(kind==="rate")entry.due=businessTime(f.get("effective")+"T00:00:00");
+  if(auto){
+    entry.months=Number(f.get("months"));
+    entry.first_due=businessTime(f.get("first")+"T23:59:59");
+    if(entry.rate_bp>10000 || !Number.isInteger(entry.months) || entry.months<1 || entry.months>600)throw Error("Kiểm tra lãi suất và số kỳ.");
+  }
+  if(!entry.contract?.trim() || !entry.reference?.trim())throw Error("Chọn khoản vay và nhập số chứng từ.");
+  return entry;
+}
+loanForm.addEventListener("submit",async event=>{
+  event.preventDefault();
+  if(!loanView || postingLoan || catalogApp.hidden || activeMachineRole!=="server")return;
+  const generation=loanGeneration;
+  const button=document.querySelector("#loan-post");
+  postingLoan=button.disabled=true;
+  try{
+    const entry=loanInput(new FormData(loanForm),loanView);
+    const id=await call("post_loan",{entry});
+    if(generation!==loanGeneration)return;
+    loanResult.textContent="Đã ghi "+loanKinds[entry.kind]+" #"+id+" · "+entry.reference;
+    loanForm.reset();
+    await readLoans("debt");
+  }catch(err){if(generation===loanGeneration)loanResult.textContent="Chưa ghi được. "+err;}
+  finally{postingLoan=button.disabled=false;}
+});
+
+function balanceBar(key,name,value,max,accent=false) {
+  const width = value==null || !max ? 0 : Number((value<0n?-value:value)*10000n/max)/100;
+  return `<button type="button" class="balance-bar${accent?" accent":""}${value<0n?" deficit":""}" data-balance="${key}" aria-controls="metric-detail">
+    <span><span>${esc(name)}</span><b>${value==null?"Chưa đủ dữ liệu":money(value)}</b></span>
+    <i aria-hidden="true"><i style="width:${width}%"></i></i></button>`;
+}
+function balancePanels({customer,supplier,stock},range) {
+  const cutoff = "Đến "+ictClock(range.to-1)+" · "+ictDate(range.to-1);
+  const max = (customer.total??0n)>(supplier.total??0n)?customer.total:supplier.total;
+  const debt = [["customer","Phải thu khách hàng",customer],["supplier","Phải trả nhà cung cấp",supplier]].map(([key,name,data],i)=>
+    balanceBar(key,name,data.total,max,i===1)+(data.note?`<small class="warning">${esc(data.note)}</small>`:"")).join("");
+  let stockBody = '<p class="warning">Chưa đọc được số dư kho. Hãy làm mới.</p>';
+  if (stock) {
+    const peak = stock.stores.reduce((m,s)=>s.total>m?s.total:-s.total>m?-s.total:m,0n);
+    stockBody = `<button type="button" class="stock-total" data-balance="all" aria-controls="metric-detail">Tất cả kho <b>${money(stock.total)} ›</b></button>
+      <div class="store-bars">${stock.stores.map(s=>balanceBar(s.id,s.name,s.total,peak)).join("") ||
+      "<p>Chưa có phát sinh kho.</p>"}</div>`;
+  }
+  return `<section class="card balance-panel"><h2>Công nợ thương mại</h2><small>${cutoff}</small>${debt}</section>
+    <section class="card balance-panel"><h2>Giá trị tồn kho theo kho</h2><small>Giá vốn · ${cutoff}</small>${stockBody}</section>`;
+}
+
+function debtTable(key,data) {
+  const note = [data.note,data.reasons].filter(Boolean).map(text=>`<p class="warning">${esc(text)}</p>`).join("");
+  if (data.total==null) return note;
+  const lines = data.rows.map(r=>[r.code+" · "+r.name,money(r.total),
+    r.buckets.filter(b=>b.amount>0).map(b=>ageLabels.get(b.label)+": "+money(b.amount)).join(" · ")]);
+  return note + (lines.length ? reportTable([[key==="customer"?"Khách hàng":"Nhà cung cấp",false],["Số dư",true],["Tuổi nợ",false]],lines)
+    : "<p>Không có dư nợ tại mốc đã chọn trên máy này.</p>");
+}
+
+function stockTable(store) {
+  const lines = store.rows.filter(r=>r.closing_quantity_milli || r.closing_value || r.opening_value || r.inbound_value || r.outbound_value)
+    .map(r=>[r.product_code+" · "+r.product_name,money(r.opening_value),money(r.inbound_value),money(r.outbound_value),
+      (r.closing_quantity_milli/1000).toLocaleString("vi-VN",{maximumFractionDigits:3}),money(r.closing_value)]);
+  return `<h3>${esc(store.name)} · ${money(store.total)}</h3>`+
+    reportTable([["Mặt hàng",false],["Đầu kỳ (đ)",true],["Nhập (đ)",true],["Xuất (đ)",true],["Tồn (đv gốc)",true],["Cuối kỳ (đ)",true]],lines);
+}
+
+function openBalance(key) {
+  if (!overviewSnapshot || catalogApp.hidden) return;
+  const {balances,stamp} = overviewSnapshot;
+  let title,amount,body;
+  if (key==="customer" || key==="supplier") {
+    title = key==="customer"?"Công nợ phải thu":"Công nợ phải trả";
+    const data = balances[key];
+    amount = data.total==null ? "Chưa đủ dữ liệu" : money(data.total);
+    body = debtTable(key,data);
+  } else {
+    const stock = balances.stock;
+    if (!stock) return;
+    const store = stock.stores.find(s=>String(s.id)===key);
+    if (key!=="all" && !store) return;
+    title = key==="all"?"Tồn kho · Tất cả kho":"Tồn kho · "+store.name;
+    amount = money(key==="all"?stock.total:store.total);
+    body = key==="all" ? stock.stores.map(stockTable).join("") || "<p>Chưa có phát sinh kho.</p>" : stockTable(store);
+  }
+  showModule("reports");
+  balanceFocus = key;
+  detailPanel.hidden=false;
+  document.querySelector("#period-reports").hidden=true;
+  document.querySelector("#screen-title").textContent="Báo cáo · "+title;
+  detailContent.innerHTML=`<div class="metric-heading"><div><h2>${esc(title)}</h2>
+    <small>Số dư cuối kỳ · ${esc(stamp)}</small></div><strong>${amount}</strong></div>${body}`;
+  document.querySelector("#metric-back").focus?.();
+}
+
+function dayBreakdown(key, snapshot) {
+  const {range,rows,total} = snapshot;
+  const lines = range.buckets.map(({label},i) => {
+    const value = rows[i]?.[key];
+    return [label, Number.isSafeInteger(value) ? money(value) : "—"];
+  }).reverse();
+  return `<h3>${metricNames[key]} theo ${range.unit}</h3>` +
+    reportTable([[range.unit==="khung giờ"?"Khung giờ":"Ngày",false],[metricNames[key],true]],lines) +
+    `<div class="metric-total"><span>Tổng kỳ</span><b>${total ? money(total[key]) : "—"}</b></div>`;
+}
+
+function productBreakdown(key, products, value) {
+  const qty = key === "returns" ? "returned_quantity_milli" : "quantity_milli";
+  if (!Array.isArray(products) || products.some(p => !Number.isSafeInteger(p?.[key]) || !Number.isSafeInteger(p[qty]))) {
+    return '<p class="warning">Chưa đọc được chi tiết mặt hàng.</p>';
+  }
+  if (products.reduce((n,p) => n + BigInt(p[key]),0n) !== BigInt(value)) {
+    return '<p class="warning">Chi tiết chưa khớp với số trên thẻ. Quay lại Tổng quan và làm mới để kiểm tra.</p>';
+  }
+  const lines = products.filter(p => p[key] || p[qty]).sort((a,b) => b[key]-a[key])
+    .map(p => [p.code + " · " + p.name,(p[qty]/1000).toLocaleString("vi-VN",{maximumFractionDigits:3}),money(p[key])]);
+  return reportTable([["Mặt hàng",false],[key==="returns"?"SL trả (đv gốc)":"SL bán (đv gốc)",true],[metricNames[key],true]],lines);
+}
+
+function openMetric(key) {
+  if (!Object.hasOwn(metricNames,key) || !overviewSnapshot || catalogApp.hidden) return;
+  const snapshot = overviewSnapshot;
+  const {total,products} = snapshot;
+  showModule("reports");
+  detailPanel.hidden = false;
+  document.querySelector("#period-reports").hidden = true;
+  document.querySelector("#screen-title").textContent = "Báo cáo · " + metricNames[key];
+  document.querySelector("#metric-back").focus?.();
+  const amount = total ? money(total[key]) : "—";
+  const heading = `<div class="metric-heading"><div><h2>${metricNames[key]}</h2>
+    <small>${esc(snapshot.stamp)} · Tạm tính trên máy này${activeMachineRole==="client"?" · Chưa gồm lãi vay máy chủ":""}</small></div><strong class="${total?.[key]<0?"error":""}">${amount}</strong></div>`;
+  const history = dayBreakdown(key,snapshot);
+  let body = "";
+  if (!total) {
+    body = '<p class="warning">Chưa đọc được số liệu trong kỳ. Quay lại Tổng quan để thử lại.</p>';
+  } else if (key === "profit") {
+    const fields = [["Doanh thu","revenue"],["Trả hàng","returns"],["Giá vốn","cost_of_goods"],...costFields(total),["Lợi nhuận","profit"]];
+    body = "<h3>Kết quả trong kỳ</h3>" + reportTable([["Khoản mục",false],["Số tiền",true]],
+      fields.map(([name,id]) => [name, Number.isSafeInteger(total[id]) ? money(total[id]) : "—"]));
+  } else if (key === "expenses") {
+    body = reportTable([["Khoản mục",false],["Số tiền",true]],costFields(total).map(([name,id])=>[name,money(total[id])]));
+  } else {
+    body = "<h3>" + (key === "returns" ? "Mặt hàng trả lại" : "Doanh thu trước trả hàng") + "</h3>";
+    body += productBreakdown(key,products,total[key]);
+  }
+  const note = snapshot.rows.includes(null) ? '<p class="warning">Dấu — là số liệu thiếu hoặc chưa khớp với tổng kỳ.</p>' : "";
+  detailContent.innerHTML = heading + body + note + history;
+}
+function leadingProducts(products) {
+  if (!Array.isArray(products) || products.some(p=>!Number.isSafeInteger(p?.net_revenue))) return [];
+  return products.filter(p=>p.net_revenue>0).sort((a,b)=>b.net_revenue-a.net_revenue).slice(0,5);
+}
+const productFields = ["quantity_milli","returned_quantity_milli","revenue","returns","net_revenue"];
+const validProductRow = p => productFields.every(k=>Number.isSafeInteger(p?.[k])) &&
+  BigInt(p.revenue)-BigInt(p.returns)===BigInt(p.net_revenue);
+const chartQuantity = n => (n/1000).toLocaleString("vi-VN",{maximumFractionDigits:3});
+const chartWarning = '<p class="warning">Chi tiết chưa khớp hoặc chưa đủ dữ liệu. Hãy quay lại Tổng quan để cập nhật.</p>';
+function revenueRows(products,value) {
+  if (!Array.isArray(products) || !products.every(validProductRow) || sumDong(products,"revenue")!==BigInt(value)) return chartWarning;
+  return reportTable([["Mặt hàng",false],["SL bán",true],["Doanh thu",true],["Trả hàng",true],["Thuần",true]],
+    products.map(p=>[p.code+" · "+p.name,chartQuantity(p.quantity_milli),money(p.revenue),money(p.returns),money(p.net_revenue)]));
+}
+async function openChart(kind,index) {
+  const snapshot = overviewSnapshot;
+  if (!snapshot || catalogApp.hidden || !Number.isInteger(index)) return;
+  const {range,rows,products,stamp} = snapshot;
+  const isItem = kind==="item";
+  const item = isItem ? leadingProducts(products)[index] : null;
+  const slot = range.buckets[index];
+  if (isItem ? !item : kind!=="column" || !slot) return;
+  const title = isItem ? item.code+" · "+item.name : "Doanh thu · "+slot.label;
+  const value = isItem ? item.net_revenue : rows[index]?.revenue;
+  showModule("reports");
+  const request = overviewRequest;
+  chartFocus = isItem ? {product:item.key_id} : {from:slot.from};
+  detailPanel.hidden=false;
+  document.querySelector("#period-reports").hidden=true;
+  document.querySelector("#screen-title").textContent=isItem?"Báo cáo · Mặt hàng":"Báo cáo · Doanh thu";
+  document.querySelector("#metric-back").focus?.();
+  const heading = `<div class="metric-heading"><div><h2>${esc(title)}</h2><small>${esc(stamp)} · Tạm tính trên máy này</small></div>
+    <strong>${value==null?"—":money(value)}</strong></div>`;
+  const current = () => request===overviewRequest && !catalogApp.hidden && !detailPanel.hidden;
+  const read = ({from,to})=>call("revenue_by_product_report",{from,to}).catch(()=>null);
+  if (!isItem) {
+    const intro = heading+"<h3>Doanh thu trước trả hàng · Số lượng theo đơn vị gốc</h3>";
+    detailContent.innerHTML=intro+"<p>Đang đọc chi tiết…</p>";
+    const data = value==null ? null : await read(slot);
+    if (current()) detailContent.innerHTML=intro+revenueRows(data,value);
+    return;
+  }
+  if (!Number.isSafeInteger(item.key_id) || !validProductRow(item)) {
+    detailContent.innerHTML=heading+chartWarning;
+    return;
+  }
+  const summary=heading+"<h3>Doanh thu thuần · Số lượng theo đơn vị gốc</h3>"+
+    reportTable([["SL bán",true],["SL trả",true],["Doanh thu",true],["Trả hàng",true],["Thuần",true]],
+      [[chartQuantity(item.quantity_milli),chartQuantity(item.returned_quantity_milli),money(item.revenue),money(item.returns),money(item.net_revenue)]])+
+    "<h3>Chi tiết theo "+range.unit+"</h3>";
+  detailContent.innerHTML=summary+"<p>Đang đọc chi tiết…</p>";
+  const parts=[];
+  for (const bucket of range.buckets) {
+    const data=await read(bucket);
+    if (!current()) return;
+    const hits=Array.isArray(data)?data.filter(p=>p?.key_id===item.key_id):null;
+    if (!hits || hits.length>1 || (hits.length && !validProductRow(hits[0]))) {
+      detailContent.innerHTML=summary+chartWarning;
+      return;
+    }
+    if (hits.length) parts.push({...hits[0],label:bucket.label});
+  }
+  const matches=productFields.every(k=>sumDong(parts,k)===BigInt(item[k]));
+  detailContent.innerHTML=summary+(matches ? reportTable([["Thời gian",false],["SL bán",true],["SL trả",true],["Doanh thu",true],["Trả hàng",true],["Thuần",true]],
+    parts.map(p=>[p.label,chartQuantity(p.quantity_milli),chartQuantity(p.returned_quantity_milli),money(p.revenue),money(p.returns),money(p.net_revenue)])) : chartWarning);
+}
+dashboard.addEventListener("click",event => {
+  if (event.target.closest("[data-finance]")) return openFinance();
+  const chart = event.target.closest("button[data-chart]");
+  if (chart) return openChart(chart.dataset.chart,Number(chart.dataset.index));
+  const button = event.target.closest("button[data-metric]");
+  if (button) return openMetric(button.dataset.metric);
+  const bar = event.target.closest("button[data-balance]");
+  if (bar) openBalance(bar.dataset.balance);
+});
+document.querySelector("#metric-back").addEventListener("click",() => {
+  const target = balanceFocus, chart = chartFocus;
+  showModule("overview");
+  if (chart) chartFocus=chart;
+  else if (target!==null) balanceFocus=target;
+  else document.querySelector("#overview-refresh").focus?.();
+});
+
+function resetOverview() {
+  chartFocus=null;
+  balanceFocus=null;
+  overviewSnapshot = null;
+  detailPanel.hidden = true;
+  detailContent.innerHTML = "";
+  document.querySelector("#period-reports").hidden = false;
+  overviewRequest++;
+  dashboard.innerHTML = "";
+  overviewStamp.textContent = "";
+}
+const periodLabels = {
+  today:"Hôm nay", yesterday:"Hôm qua", week:"7 ngày qua",
+  month:"Tháng này", previous:"Tháng trước", custom:"Tùy chọn"
+};
+let appliedPeriod = {kind:"today"};
+const daySeconds = 86400, ictOffset = 25200;
+const ictIso = seconds => new Date((seconds + ictOffset)*1000).toISOString().slice(0,10);
+const ictDate = seconds => ictIso(seconds).split("-").reverse().join("/");
+const ictClock = seconds => new Date((seconds + ictOffset)*1000).toISOString().slice(11,16);
+
+function overviewRange(now, filter) {
+  const today = Math.floor((now + ictOffset)/daySeconds)*daySeconds - ictOffset;
+  const calendar = new Date((today+ictOffset)*1000);
+  const month = delta => Date.UTC(calendar.getUTCFullYear(),calendar.getUTCMonth()+delta,1)/1000-ictOffset;
+  let from = today, last = today;
+  switch (filter.kind) {
+    case "today": break;
+    case "yesterday": from = last = today-daySeconds; break;
+    case "week": from -= 6*daySeconds; break;
+    case "month": from = month(0); break;
+    case "previous": from = month(-1); last = month(0)-daySeconds; break;
+    case "custom": {
+      const parse = iso => {
+        const seconds = Date.parse(iso+"T00:00:00+07:00")/1000;
+        if (!Number.isSafeInteger(seconds) || ictIso(seconds)!==iso) throw Error("Chọn đủ hai ngày hợp lệ.");
+        return seconds;
+      };
+      from = parse(filter.start);
+      last = parse(filter.end);
+      if (last < from) throw Error("Ngày kết thúc phải từ ngày bắt đầu trở đi.");
+      if (last > today) throw Error("Chọn ngày kết thúc không sau hôm nay.");
+      break;
+    }
+    default: throw Error("Kỳ báo cáo không hợp lệ.");
+  }
+  const to = Math.min(last+daySeconds,now+1);
+  const count = 1+(last-from)/daySeconds;
+  // Keep the number of bridge reads bounded even for multi-year selections.
+  const stride = count===1 ? 21600 : Math.ceil(count/31)*daySeconds;
+  const unit = count===1 ? "khung giờ" : stride===daySeconds ? "ngày" : "khoảng ngày";
+  const buckets = [];
+  for (let start=from; start<to; start+=stride) {
+    const end = Math.min(start+stride,to);
+    const label = count===1 ? ictClock(start)+" – "+ictClock(end-1)
+      : stride===daySeconds ? ictDate(start) : ictDate(start)+" – "+ictDate(end-1);
+    const tick = count===1 ? ictClock(start) : ictDate(start).slice(0,5);
+    buckets.push({from:start,to:end,label,tick});
+  }
+  const dates = ictDate(from)+(count>1?" – "+ictDate(last):"");
+  const stamp = periodLabels[filter.kind]+" · "+dates+(last===today?" đến "+ictClock(now):"")+" (giờ Việt Nam)";
+  return {from,to,unit,buckets,stamp,count};
+}
+
+const periodForm = document.querySelector("#period-custom");
+const periodStart = document.querySelector("#period-start");
+const periodEnd = document.querySelector("#period-end");
+const periodError = document.querySelector("#period-error");
+function syncPeriodControls() {
+  const custom = appliedPeriod.kind==="custom";
+  for (const kind of Object.keys(periodLabels)) {
+    document.querySelector("#period-"+kind+"-btn").setAttribute("aria-pressed",String(kind===appliedPeriod.kind));
+  }
+  periodForm.hidden = !custom;
+  periodError.textContent = "";
+  if (custom) {
+    periodStart.value = appliedPeriod.start;
+    periodEnd.value = appliedPeriod.end;
+  }
+  periodStart.max = periodEnd.max = ictIso(Math.floor(Date.now()/1000));
+}
+for (const kind of Object.keys(periodLabels)) {
+  document.querySelector("#period-"+kind+"-btn").addEventListener("click",()=>{
+    if (kind==="custom") {
+      const now = Math.floor(Date.now()/1000);
+      const range = overviewRange(now,appliedPeriod);
+      periodForm.hidden = false;
+      periodStart.max = periodEnd.max = ictIso(now);
+      periodStart.value = ictIso(range.from);
+      periodEnd.value = ictIso(range.to-1);
+      periodError.textContent = "";
+      periodStart.focus?.();
+      return;
+    }
+    appliedPeriod = {kind};
+    return loadOverview();
+  });
+}
+periodForm.addEventListener("submit",event=>{
+  event.preventDefault();
+  const filter = {kind:"custom",start:periodStart.value,end:periodEnd.value};
+  try { overviewRange(Math.floor(Date.now()/1000),filter); }
+  catch (error) { periodError.textContent = error.message; return; }
+  appliedPeriod = filter;
+  return loadOverview();
+});
+function revenuePanel(range, rows, total) {
+  const cards = Object.entries(metricNames).map(([key,label]) => {
+    const value = total?.[key];
+    return `<button type="button" data-metric="${key}" aria-controls="metric-detail"><span>${label}</span><strong class="${value < 0 ? "error" : ""}">${Number.isSafeInteger(value) ? money(value) : "—"}</strong></button>`;
+  }).join("");
+  const max = Math.max(1, ...rows.map(row => row?.revenue ?? 0));
+  const dense = range.buckets.length > 8;
+  const last = range.buckets.length - 1;
+  const ticks = new Set(Array.from({length:6}, (_,i) => Math.round(i*last/5)));
+  const bars = range.buckets.map(({label,tick},i) => {
+    const value = rows[i]?.revenue;
+    const exact = value == null ? "Thiếu dữ liệu" : money(value);
+    const amount = value == null ? "—" : value.toLocaleString("vi-VN", {notation:"compact",maximumFractionDigits:1});
+    const height = value == null ? 0 : 100 * value / max;
+    return `<button type="button" class="day-bar" data-chart="column" data-index="${i}" aria-controls="metric-detail" aria-label="${label} · ${exact}" title="${label} · ${exact}" data-exact="${dense?label+" · ":""}${exact}" style="--tip-shift:${-100*i/Math.max(1,last)}%">
+      <span class="plot"><b>${amount}</b><i style="height:${height}%"></i></span><span class="tick">${!dense || ticks.has(i) ? tick : ""}</span></button>`;
+  }).join("");
+  return `<div class="today-grid">${cards}</div><section class="card week-chart">
+    <h2>Doanh thu theo ${range.unit}</h2><small>Trước trả hàng · ${range.count} ngày${dense?" · Bấm cột xem chi tiết":""}</small>
+    <div class="chart-scroll"><div class="week-bars${dense?" dense-bars":""}">${bars}</div></div>
+    ${rows.includes(null) ? '<p class="warning">Dấu — là dữ liệu chưa đọc được.</p>' : ""}
+    </section>`;
+}
+function productPanel(products,range) {
+  let content;
+  if (!Array.isArray(products) || products.some(p => !Number.isSafeInteger(p?.net_revenue))) {
+    content = '<p class="warning">Chưa đọc được báo cáo mặt hàng.</p>';
+  } else {
+    const top = leadingProducts(products);
+    content = top.map((p,i) => `<button type="button" class="rank-item" data-chart="item" data-index="${i}" aria-controls="metric-detail">
+      <span><span title="${esc(p.code)} · ${esc(p.name)}">${esc(p.name || p.code)}</span><b>${money(p.net_revenue)}</b></span>
+      <span aria-hidden="true"><i style="width:${100*p.net_revenue/top[0].net_revenue}%"></i></span>
+      </button>`).join("") || "<p>Chưa có mặt hàng có doanh thu thuần dương.</p>";
+  }
+  return `<section class="card product-chart"><h2>Mặt hàng dẫn đầu</h2><small>Theo doanh thu thuần · ${range.count} ngày</small>${content}</section>`;
+}
+function validReport(row) {
+  return Number.isSafeInteger(row?.revenue) && row.revenue >= 0 &&
+    [row.profit,row.expenses,row.returns].every(Number.isSafeInteger) ? row : null;
+}
+async function loadOverview() {
+  if (catalogApp.hidden || document.querySelector("#module-overview").hidden) return;
+  resetOverview();
+  syncPeriodControls();
+  const request = overviewRequest;
+  const range = overviewRange(Math.floor(Date.now()/1000),appliedPeriod);
+  const {from,to,buckets,stamp} = range;
+  overviewStamp.textContent = stamp+" · Đang đọc…";
+  const read = async ({from,to}) => validReport(await call("profit_report",{from,to}).catch(()=>null));
+  const total = await read(range);
+  const rows = [];
+  for (const bucket of buckets) {
+    if (request !== overviewRequest) return;
+    rows.push(buckets.length===1 ? total : await read(bucket));
+  }
+  if (request !== overviewRequest) return;
+  const products = await call("revenue_by_product_report",{from,to}).catch(()=>null);
+  if (request !== overviewRequest || catalogApp.hidden) return;
+  const asOf = to-1;
+  const [customer,supplier,stock,finance] = await Promise.all([
+    call("customer_ageing_report",{asOf}).then(debtBalance).catch(()=>debtBalance(null)),
+    call("supplier_ageing_report",{asOf}).then(debtBalance).catch(()=>debtBalance(null)),
+    call("stock_movement_report",{from,to,warehouseId:null,groupId:null}).then(stockBalance).catch(()=>null),
+    activeMachineRole==="server"?call("loan_report",{from,to}).catch(()=>null):{available:false}
+  ]);
+  if (request !== overviewRequest || catalogApp.hidden) return;
+  const balances = {customer,supplier,stock};
+  overviewStamp.textContent = stamp;
+  document.querySelector("#overview-scope").textContent=activeMachineRole==="client" || finance?.available===false?"Dữ liệu máy trạm · Chưa gồm lãi vay máy chủ":"Dữ liệu trên máy này · Tạm tính khi chưa đối soát đủ";
+  const mismatch = total && !rows.includes(null) && Object.keys(metricNames).some(key =>
+    rows.reduce((n,r)=>n+BigInt(r[key]),0n)!==BigInt(total[key]));
+  if (mismatch) rows.fill(null);
+  overviewSnapshot = {range,total,rows,products,stamp,balances,finance};
+  const warning = mismatch ? "Số liệu từng khoảng chưa khớp với tổng kỳ. Hãy làm mới."
+    : !total ? "Chưa đọc được tổng kỳ. Hãy làm mới." : "";
+  dashboard.innerHTML = revenuePanel(range,rows,total) + productPanel(products,range) + balancePanels(balances,range) + financePanel(finance,range)
+    + (warning ? `<p class="warning">${warning}</p>` : "");
+  if (chartFocus) {
+    const isItem = "product" in chartFocus;
+    const index = isItem ? leadingProducts(products).findIndex(p=>p.key_id===chartFocus.product)
+      : range.buckets.findIndex(b=>b.from===chartFocus.from);
+    const node=chartFocus.finance?dashboard.querySelector?.("[data-finance]"):dashboard.querySelector?.(`[data-chart="${isItem?"item":"column"}"][data-index="${index}"]`);
+    (node || document.querySelector("#overview-refresh")).focus?.();
+    chartFocus=null;
+  }
+  if (balanceFocus!==null) {
+    const target = dashboard.querySelector?.(`[data-balance="${balanceFocus}"]`);
+    (target || document.querySelector("#overview-refresh")).focus?.();
+    balanceFocus=null;
+  }
+}
+document.querySelector("#overview-refresh").addEventListener("click",loadOverview);
+
 // Module navigation changes visibility only; form drafts and business handlers stay in place.
 const moduleButtons = [...document.querySelectorAll("[data-module]")];
 function showModule(module) {
@@ -19,13 +649,19 @@ function showModule(module) {
   moduleButtons.forEach(b=>b.setAttribute("aria-current",b===button?"page":"false"));
   document.querySelector("#screen-title").textContent=button.textContent;
   document.querySelector("#module-content").scrollTop=0;
+  loanGeneration++;
+  if (!catalogApp.hidden && (module==="debt" || module==="expenses")) void readLoans(module);
+  if (module === "overview") void loadOverview();
+  else resetOverview();
 }
 moduleButtons.forEach(button=>button.addEventListener("click",()=>showModule(button.dataset.module)));
 document.querySelectorAll("[data-open-module]").forEach(button=>button.addEventListener("click",()=>showModule(button.dataset.openModule)));
-function showStoreName(){document.querySelector("#sidebar-store").textContent=localStorage.getItem("wise-store-name")||"Quản lý cửa hàng";}
+function showStoreName(){document.querySelector("#sidebar-store").textContent=localStorage.getItem("wise-store-name")||"";}
 showStoreName();
 let authSetup=false, activeMachineRole=null;
 function showAuth(s) {
+  clearLoanView();
+  resetOverview();
   catalogApp.hidden=true;
   document.querySelector("#setup-card").hidden=false;
   confirmation.hidden=false;
@@ -52,6 +688,8 @@ function showAuth(s) {
   }
 }
 function showRolePicker() {
+  clearLoanView();
+  resetOverview();
   activeMachineRole=null;authSetup=false;
   localStorage.removeItem("wise-role");
   document.querySelector("#setup-card").hidden=false;
@@ -61,6 +699,7 @@ function showRolePicker() {
   document.querySelector("#auth-pin-confirm").value="";
 }
 async function showRole(role) {
+  clearLoanView();
   if (!roleNames[role]) {showRolePicker();return;}
   activeMachineRole=role;
   picker.hidden=true; confirmation.hidden=false; catalogApp.hidden=true;
@@ -101,6 +740,8 @@ document.querySelector("#auth-form").addEventListener("submit",async e=>{
   }
 });
 document.querySelector("#switch-user").addEventListener("click",async()=>{
+  clearLoanView();
+  resetOverview();
   catalogApp.hidden=true;
   try{showAuth(await call("auth_status"));}catch(err){showAuth({setup_required:false});document.querySelector("#auth-status").textContent=`Lỗi: ${err}`;}
 });
@@ -234,7 +875,7 @@ function invoiceHtml(sale,paper){
   const footer=localStorage.getItem("wise-store-footer")||"";
   const rows=sale.lines.map(l=>`<tr><td>${esc(l.product_name)}<small>${esc(l.product_code)} · Kho xuất: ${esc(l.warehouse_name)}</small>${l.negative_stock?"<small>Tồn âm · giá vốn tạm tính</small>":""}${l.below_cost?"<small>Bán dưới giá vốn</small>":""}</td><td>${(l.quantity_milli/1000).toLocaleString("vi-VN",{maximumFractionDigits:3})} ${esc(l.unit_name)}</td><td class="num">${money(l.unit_price)} / ${esc(l.price_unit_name||"đơn vị gốc (chưa có tên)")}</td><td class="num">${money(l.line_total)}</td></tr>`).join("");
   return `<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>Hóa đơn ${esc(sale.printed_number)}</title><style>
-  @page{size:${paper};margin:${paper==="A5"?"8mm":"14mm"}}*{box-sizing:border-box}body{font:${paper==="A5"?"11":"14"}px Arial,sans-serif;color:#23413e;background:#fbf8ef;margin:0;padding:12px;print-color-adjust:exact;-webkit-print-color-adjust:exact}h1{font-size:2.8em;color:#087f7b;margin:0}header{border-bottom:3px solid #087f7b;padding-bottom:14px}small{display:block;font-size:.85em;margin-top:5px}.parties,.sign{display:flex;justify-content:space-between;gap:20px;margin:20px 0}.parties>div{flex:1}table{width:100%;border-collapse:collapse;table-layout:fixed}th{background:#087f7b;color:white;text-align:left}th:first-child{width:38%}th,td{padding:8px 5px;overflow-wrap:anywhere;border-bottom:1px solid #b9ceca}thead{display:table-header-group}tr{break-inside:avoid}.num{text-align:right}.totals{margin:16px 0 16px auto;max-width:360px}.totals p,.reconciliation p{display:flex;justify-content:space-between;gap:10px}.total{font-size:1.5em;color:#087f7b;font-weight:bold}.cancelled{border:4px solid #a32222;color:#a32222;font-size:2em;font-weight:bold;text-align:center;padding:12px;margin:12px 0}.reconciliation{border:1px dashed #087f7b;padding:12px;break-inside:avoid}.sign{margin-top:24px;break-inside:avoid}.sign>div{width:45%;text-align:center;padding-bottom:50px}footer{border-top:1px solid #087f7b;padding:12px 0;white-space:pre-wrap}h2{font-size:1.1em}p{margin:.5em 0}h2{margin:.4em 0 .6em}.parties{margin:14px 0}.sign>div{padding-bottom:35px}body{max-width:${paper==="A5"?"148mm":"210mm"};margin:auto}
+  @page{size:${paper};margin:${paper==="A5"?"8mm":"14mm"}}*{box-sizing:border-box}body{font:${paper==="A5"?"11":"14"}px Arial,sans-serif;color:#23413e;background:#fbf8ef;margin:0;padding:12px;print-color-adjust:exact;-webkit-print-color-adjust:exact}h1{font-size:2.8em;color:#005B58;margin:0}header{border-bottom:3px solid #005B58;padding-bottom:14px}small{display:block;font-size:.85em;margin-top:5px}.parties,.sign{display:flex;justify-content:space-between;gap:20px;margin:20px 0}.parties>div{flex:1}table{width:100%;border-collapse:collapse;table-layout:fixed}th{background:#005B58;color:white;text-align:left}th:first-child{width:38%}th,td{padding:8px 5px;overflow-wrap:anywhere;border-bottom:1px solid #b9ceca}thead{display:table-header-group}tr{break-inside:avoid}.num{text-align:right}.totals{margin:16px 0 16px auto;max-width:360px}.totals p,.reconciliation p{display:flex;justify-content:space-between;gap:10px}.total{font-size:1.5em;color:#005B58;font-weight:bold}.cancelled{border:4px solid #a32222;color:#a32222;font-size:2em;font-weight:bold;text-align:center;padding:12px;margin:12px 0}.reconciliation{border:1px dashed #005B58;padding:12px;break-inside:avoid}.sign{margin-top:24px;break-inside:avoid}.sign>div{width:45%;text-align:center;padding-bottom:50px}footer{border-top:1px solid #005B58;padding:12px 0;white-space:pre-wrap}h2{font-size:1.1em}p{margin:.5em 0}h2{margin:.4em 0 .6em}.parties{margin:14px 0}.sign>div{padding-bottom:35px}body{max-width:${paper==="A5"?"148mm":"210mm"};margin:auto}
   </style></head><body><header><h1>HOÁ ĐƠN</h1><b>${esc(sale.printed_number)}</b><p>Ngày bán: ${invoiceDate(sale.document_time)}</p></header>${sale.status==="cancelled"?'<div class="cancelled">ĐÃ HỦY</div>':""}<div class="parties"><div><h2>Hoá đơn cho</h2>${esc(sale.customer_name)}</div><div><h2>Thanh toán cho</h2>${esc(store)}</div></div><table><thead><tr><th>Mô tả</th><th>Số lượng</th><th>Đơn giá</th><th>Thành tiền</th></tr></thead><tbody>${rows}</tbody></table><section class="totals"><h2>Hóa đơn gốc · tại thời điểm bán</h2><p>Tạm tính <span>${money(sale.subtotal)}</span></p><p>Chiết khấu <span>${money(sale.discount)}</span></p><p class="total">Tổng cộng <span>${money(sale.total)}</span></p><p>Đã trả ngay lúc bán <span>${money(sale.paid)}</span></p><p>Còn nợ lúc bán <b>${money(sale.original_receivable??BigInt(sale.total)-BigInt(sale.paid))}</b></p></section><p>Bằng chữ: ${esc(amountInWords(sale.total))}</p><section class="reconciliation"><h2>Đối soát công nợ · ${sale.invoice_scope==="server"?"máy chủ":"cục bộ / máy trạm"}</h2><p>Thu thêm sau bán (ròng) <span>${money(sale.payment_net??0)}</span></p><p>Còn nợ hiện tại <b>${money(sale.receivable)}</b></p><small>${sale.status==="cancelled"?"Phiếu đã hủy; số liệu gốc chỉ để tra cứu lịch sử.":"Đối soát tại thời điểm xem lại; có thể còn tạm tính nếu chưa đồng bộ đủ. Không thay đổi hóa đơn gốc."} Các điều chỉnh, trả hàng và phiếu thu đảo có thể thay đổi công nợ hiện tại.</small></section><div class="sign"><div>Người mua hàng<small>(Ký, ghi rõ họ tên)</small></div><div>Người bán hàng<small>(Ký, ghi rõ họ tên)</small></div></div><footer>${esc(footer)}</footer></body></html>`;
 }
 let previewSale=null;
@@ -339,8 +980,8 @@ document.querySelector("#report-form").addEventListener("submit",async e=>{
     const r=await call(commands[kind],{from,to,...(kind==="movement"?{warehouseId:null,groupId:null}:{})});
     const scope=`<p>Dữ liệu trên máy này · ${esc(f.get("from"))} – ${esc(f.get("to"))} (giờ Việt Nam). Có thể tạm tính khi chưa đồng bộ / đối soát đủ.</p>`;
     if(kind==="profit"){
-      const fields=[["Doanh thu","revenue"],["Trả hàng","returns"],["Giá vốn","cost_of_goods"],["Chi phí kỳ","expenses"],["Lợi nhuận","profit"]];
-      result.innerHTML=scope+`<dl>${fields.map(([label,key])=>`<dt>${label}</dt><dd class="money">${money(r[key])}</dd>`).join("")}</dl>`;
+      const fields=[["Doanh thu","revenue"],["Trả hàng","returns"],["Giá vốn","cost_of_goods"],...costFields(r),["Lợi nhuận","profit"]];
+      result.innerHTML=scope+(activeMachineRole==="client"?"<p>Chưa gồm lãi vay máy chủ.</p>":"")+`<dl>${fields.map(([label,key])=>`<dt>${label}</dt><dd class="money">${money(r[key])}</dd>`).join("")}</dl>`;
     }else if(kind==="movement"){
       const qty=n=>(n/1000).toLocaleString("vi-VN",{maximumFractionDigits:3});
       result.innerHTML=scope+reportTable([["Mặt hàng",false],["Kho",false],["Đầu kỳ (đv gốc)",true],["Nhập (đv gốc)",true],["Xuất (đv gốc)",true],["Cuối kỳ (đv gốc)",true],["Giá trị đầu (đ)",true],["Giá trị nhập (đ)",true],["Giá trị xuất (đ)",true],["Giá trị cuối (đ)",true]],r.map(x=>[`${x.product_code} · ${x.product_name}`,x.warehouse_name,qty(x.opening_quantity_milli),qty(x.inbound_quantity_milli),qty(x.outbound_quantity_milli),qty(x.closing_quantity_milli),money(x.opening_value),money(x.inbound_value),money(x.outbound_value),money(x.closing_value)]));

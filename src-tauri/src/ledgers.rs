@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Serialize)]
 pub struct AgeingBucket { pub label: String, pub amount: i64 }
 #[derive(Clone, Debug, Serialize)]
-pub struct Profit { pub revenue:i64, pub returns:i64, pub cost_of_goods:i64, pub expenses:i64, pub profit:i64 }
+pub struct Profit { pub revenue:i64, pub returns:i64, pub cost_of_goods:i64, pub expenses:i64, pub interest_expense:i64, pub operating_expenses:i64, pub profit:i64 }
 #[derive(Clone, Debug, Deserialize)]
 pub struct ExpenseInput { pub expense_type:String, pub expense_time:i64, pub amount:i64, pub memo:String }
 
@@ -165,7 +165,7 @@ CREATE TRIGGER IF NOT EXISTS supplier_payment_entries_no_update BEFORE UPDATE ON
 CREATE TRIGGER IF NOT EXISTS expense_entries_no_update BEFORE UPDATE ON expense_entries BEGIN SELECT RAISE(ABORT,'expense ledger is append-only'); END; CREATE TRIGGER IF NOT EXISTS expense_entries_no_delete BEFORE DELETE ON expense_entries BEGIN SELECT RAISE(ABORT,'expense ledger is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS customer_opening_no_update BEFORE UPDATE ON customer_opening_entries BEGIN SELECT RAISE(ABORT,'customer opening ledger is append-only'); END; CREATE TRIGGER IF NOT EXISTS customer_opening_no_delete BEFORE DELETE ON customer_opening_entries BEGIN SELECT RAISE(ABORT,'customer opening ledger is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS supplier_opening_no_update BEFORE UPDATE ON supplier_opening_entries BEGIN SELECT RAISE(ABORT,'supplier opening ledger is append-only'); END; CREATE TRIGGER IF NOT EXISTS supplier_opening_no_delete BEFORE DELETE ON supplier_opening_entries BEGIN SELECT RAISE(ABORT,'supplier opening ledger is append-only'); END;
-CREATE TRIGGER IF NOT EXISTS customer_payments_no_delete BEFORE DELETE ON customer_payments BEGIN SELECT RAISE(ABORT,'customer payment document is immutable'); END; CREATE TRIGGER IF NOT EXISTS supplier_payments_no_delete BEFORE DELETE ON supplier_payments BEGIN SELECT RAISE(ABORT,'supplier payment document is immutable'); END; CREATE TRIGGER IF NOT EXISTS expenses_no_delete BEFORE DELETE ON expenses BEGIN SELECT RAISE(ABORT,'expense document is immutable'); END;")?; migrate_opening_debts(db) }
+CREATE TRIGGER IF NOT EXISTS customer_payments_no_delete BEFORE DELETE ON customer_payments BEGIN SELECT RAISE(ABORT,'customer payment document is immutable'); END; CREATE TRIGGER IF NOT EXISTS supplier_payments_no_delete BEFORE DELETE ON supplier_payments BEGIN SELECT RAISE(ABORT,'supplier payment document is immutable'); END; CREATE TRIGGER IF NOT EXISTS expenses_no_delete BEFORE DELETE ON expenses BEGIN SELECT RAISE(ABORT,'expense document is immutable'); END;")?; migrate_opening_debts(db)?; crate::loans::migrate(db) }
 
 pub(crate) fn owed(tx:&Transaction<'_>, table:&str, id:i64)->rusqlite::Result<i64>{let q=if table=="sale"{"SELECT COALESCE((SELECT SUM(amount) FROM customer_entries WHERE sale_id=?1),0)+COALESCE((SELECT SUM(amount) FROM customer_payment_entries WHERE sale_id=?1),0)"}else{"SELECT COALESCE((SELECT SUM(amount) FROM supplier_entries WHERE purchase_id=?1),0)+COALESCE((SELECT SUM(amount) FROM supplier_payment_entries WHERE purchase_id=?1),0)"};tx.query_row(q,[id],|r|r.get(0))}
 pub(crate) fn create_customer_payment_tx(tx:&Transaction<'_>,global:&str,sale_id:i64,time:i64,amount:i64)->rusqlite::Result<i64>{crate::governance::guard_document_time_tx(tx,time)?;if amount<=0{return Err(rusqlite::Error::InvalidParameterName("Số thu phải lớn hơn 0 đồng.".into()))}let (c,status):(i64,String)=tx.query_row("SELECT customer_id,status FROM sales WHERE id=?1",[sale_id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;if status!="posted"||amount>owed(tx,"sale",sale_id)?{return Err(rusqlite::Error::InvalidParameterName("Phiếu bán không hợp lệ hoặc số thu vượt số dư.".into()))}tx.execute("INSERT INTO customer_payments(global_id,sale_id,customer_id,payment_time,amount,status) VALUES(?1,?2,?3,?4,?5,'posted')",params![global,sale_id,c,time,amount])?;let id=tx.last_insert_rowid();tx.execute("INSERT INTO customer_payment_entries(payment_id,sale_id,customer_id,amount,kind) VALUES(?1,?2,?3,?4,'payment')",params![id,sale_id,c,-amount])?;crate::governance::audit_tx(tx,"create","customer_payment",&id.to_string(),"{}")?;Ok(id)}
@@ -361,7 +361,12 @@ pub fn profit_for_period(db:&Connection,from:i64,to:i64)->rusqlite::Result<Profi
     let cogs=sold_cogs-returned_cost;
     let returns:i64=db.query_row("SELECT COALESCE(SUM(rl.sale_amount),0) FROM return_lines rl JOIN returns r ON r.id=rl.return_id WHERE r.status='posted' AND r.document_time>=?1 AND r.document_time<?2",params![from,to],|r|r.get(0))?;
     let expenses:i64=db.query_row("SELECT COALESCE(SUM(e.amount),0) FROM expense_entries e JOIN expenses x ON x.id=e.expense_id WHERE x.status='posted' AND x.expense_time>=?1 AND x.expense_time<?2",params![from,to],|r|r.get(0))?;
-    Ok(Profit{revenue,returns,cost_of_goods:cogs,expenses,profit:revenue-returns-cogs-expenses})
+    let interest_expense=crate::loans::interest(db,from,to)?;
+    let operating_expenses=expenses;
+    let overflow=||rusqlite::Error::InvalidParameterName("Tổng vượt giới hạn số tiền".into());
+    let expenses=expenses.checked_add(interest_expense).ok_or_else(overflow)?;
+    let profit=i64::try_from(i128::from(revenue)-i128::from(returns)-i128::from(cogs)-i128::from(expenses)).map_err(|_|overflow())?;
+    Ok(Profit{revenue,returns,cost_of_goods:cogs,expenses,interest_expense,operating_expenses,profit})
 }
 
 

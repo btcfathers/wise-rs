@@ -14,3 +14,15 @@ test('BH lookup and repeated previews refresh invoice data using read commands o
 test('legacy invoice without a printed identity refuses reprint without allocating a number',()=>{const u=fixture();assert.throws(()=>u.html({...sale(),printed_number:null}),/thiếu mã in gốc/);assert.equal(u.calls.length,0);});
 test('amount in words uses exact integer groups',()=>{const u=fixture();for(const [n,words] of [[0,'Không đồng'],[150000,'Một trăm năm mươi nghìn đồng'],[1000000000,'Một tỷ đồng'],[1005,'Một nghìn không trăm lẻ năm đồng']])assert.equal(vm.runInContext(`amountInWords(${n})`,u.context),words);});
 test('sale lookup retains visible below-cost and negative-stock warnings with line details',()=>{const u=fixture();u.context.rows=[{...sale(),lines:sale().lines.map(l=>({...l,below_cost:true,negative_stock:true}))}];vm.runInContext('sales=rows;renderSales()',u.context);const h=u.get('#sales').innerHTML;assert.match(h,/Dưới giá vốn/);assert.match(h,/Tồn âm/);assert.match(h,/Dây giả/);assert.match(h,/Kho giả/);});
+
+test('both print sizes use the UI teal and preserve the approved invoice paper', () => {
+  const ui = fixture();
+  const css = fs.readFileSync(__dirname + '/styles.css', 'utf8');
+  for (const size of ['A4', 'A5']) {
+    const html = ui.html(sale(), size);
+    for (const token of ['teal', 'paper']) {
+      const value = css.match(new RegExp('--' + token + ':\\s*(#[a-f0-9]{6})', 'i'))[1];
+      assert.ok(html.toLowerCase().includes(value.toLowerCase()), size + ' ' + token);
+    }
+  }
+});

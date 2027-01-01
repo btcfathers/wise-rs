@@ -94,3 +94,36 @@ test('add-to-sale search action switches from inventory to the sales form',async
   await u.get('[data-module="inventory"]').listeners.click();await u.click({addSale:'1'});
   assert.equal(u.get('#module-inventory').hidden,true);assert.equal(u.get('#module-sales').hidden,false);assert.equal(product.value,1);assert.equal(event,'change');
 });
+
+test('brand colors agree across setup, module navigation and the two local logos', () => {
+  assert.match(css, /--teal:\s*#005B58/i);
+  assert.match(css, /--orange:\s*#FF903D/i);
+  for (const [file, ink] of [['wise.svg', '#005B58'], ['wise-inverse.svg', '#FFFFFF']]) {
+    assert.ok(html.includes('src="./' + file + '"'));
+    const logo = fs.readFileSync(__dirname + '/' + file, 'utf8');
+    assert.deepEqual(new Set(logo.match(/#[a-f0-9]{6}/gi)), new Set([ink, '#FF903D']));
+  }
+});
+
+test('module icons are distinct and decorative, with no accent stripe on selection', () => {
+  const paths = new Set();
+  for (const [id, label] of modules) {
+    const button = nodes.find(n => n.attrs['data-module'] === id);
+    const icon = button.children.find(n => n.tag === 'svg');
+    assert.equal(icon.attrs['aria-hidden'], 'true');
+    assert.equal(text(button), label);
+    const path = icon.children.find(n => n.tag === 'path').attrs.d;
+    assert.ok(path);
+    paths.add(path);
+  }
+  assert.equal(paths.size, modules.length);
+  const selected = css.match(/#module-nav button\[aria-current=page\]\s*\{([^}]+)\}/)[1];
+  assert.doesNotMatch(selected, /orange|box-shadow|border-left/);
+});
+
+test('setup and sidebar share the tagline independently of the store name', () => {
+  const brands = nodes.filter(n => n.attrs.class === 'brand');
+  assert.equal(brands.length, 2);
+  for (const brand of brands) assert.equal(text(brand), 'Quản lý doanh nghiệp');
+  assert.equal(text(nodes.find(n => n.attrs.id === 'sidebar-store')), '');
+});

@@ -72,7 +72,7 @@ fn args(f: &Fixture) -> Value {
         "basis":"value","freight":0,"discount":0,"paid":0,"lines":[],"tier":"retail",
         "retail":100,"trade":100,"project":100,"role":"server","periodKey":"FAKE"});
     input.as_object_mut().unwrap().extend(json!({
-        "fromTs":100,"toTs":300,"from":100,"to":300,"asOf":300,"approve":true,
+        "entry":{},"fromTs":100,"toTs":300,"from":100,"to":300,"asOf":300,"approve":true,
         "globalId":"FAKE:1","documentId":"FAKE:2","resolution":"apply","serial":"FAKE",
         "serverAddr":"127.0.0.1:0","deviceId":"FAKE","userName":"Giả","userRole":"director",
         "token":"invented-token","expenseType":"fuel","amount":100,"memo":"Giả",
@@ -219,4 +219,27 @@ fn command_auth_director_opens_and_exports_but_stale_or_locked_session_cannot_re
         assert!(std::net::TcpStream::connect(bound).is_ok());
         assert!(governance::current_actor(db).is_err());
     });
+}
+
+#[test]
+fn bank_loan_ipc_separates_forecast_accrual_and_payment() {
+    let f = Fixture::new();
+    f.director();
+    for entry in [
+        json!({"kind":"draw","contract":"DEMO","reference":"V1","at":100,"due":800,"principal":1000000,"bank":"Ngân hàng giả"}),
+        json!({"kind":"plan","contract":"DEMO","reference":"L1","at":120,"due":600,"principal":100000,"interest":7000}),
+        json!({"kind":"accrue","contract":"DEMO","reference":"A1","at":130,"interest":7000}),
+        json!({"kind":"pay","contract":"DEMO","reference":"P1","at":140,"principal":100000,"interest":5000}),
+    ] {
+        f.invoke("post_loan",json!({"entry":entry})).unwrap();
+    }
+    let period=json!({"from":100,"to":150});
+    let loan=f.invoke("loan_report",period.clone()).unwrap();
+    assert_eq!(loan["principal"],900000);
+    assert_eq!(loan["interest"],2000);
+    assert_eq!(loan["expense"],7000);
+    let result=f.invoke("profit_report",period).unwrap();
+    assert_eq!(result["profit"],-7000);
+    assert_eq!(result["interest_expense"],7000);
+    assert_eq!(result["operating_expenses"],0);
 }

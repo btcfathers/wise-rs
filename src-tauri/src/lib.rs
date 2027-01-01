@@ -8,6 +8,7 @@ pub mod sync;
 pub mod sync_server;
 pub mod transfers;
 pub mod ledgers;
+pub mod loans;
 pub mod reports;
 pub mod governance;
 pub mod stocktake;
@@ -189,9 +190,18 @@ fn cancel_supplier_opening_payment(db:tauri::State<'_,Database>,payment_id:i64)-
 #[tauri::command] fn customer_ageing_report(db:tauri::State<'_,Database>,as_of:i64)->Result<reports::AgeingReport,String>{with_db(&db,|c|reports::ageing_report(c,true,as_of))}
 #[tauri::command] fn supplier_ageing_report(db:tauri::State<'_,Database>,as_of:i64)->Result<reports::AgeingReport,String>{with_db(&db,|c|reports::ageing_report(c,false,as_of))}
 
+#[tauri::command]
+fn loan_report(db: tauri::State<'_, Database>, from:i64, to:i64) -> Result<serde_json::Value,String> {
+    with_db(&db, |c| loans::report(c,from,to))
+}
+#[tauri::command]
+fn post_loan(db: tauri::State<'_, Database>, entry:loans::Entry) -> Result<i64,String> {
+    with_db_mut(&db, |c| loans::post(c,entry))
+}
+
 // Use the same command registry for the desktop and IPC authorization regressions.
 fn command_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static {
-    tauri::generate_handler![list_warehouses,save_warehouse,retire_warehouse,delete_warehouse,list_groups,save_group,delete_group,list_products,save_product,retire_product,delete_product,list_units,add_unit,search_products,resolve_product_warehouse,list_suppliers,save_supplier,list_purchases,create_purchase,cancel_purchase,replace_purchase,list_sync_conflicts,supplier_refund_receivable,resolve_sync_conflict,mark_sync_refund_paid,list_customers,save_customer,list_prices,set_product_prices,set_current_user,set_director_pin,current_user,auth_status,close_period,reopen_period,period_status,list_audit_log,list_cancellation_requests,approve_cancellation,list_sales,create_sale,cancel_sale,replace_sale,sync_status,negative_stock_list,confirm_cross_warehouse,sync_now_command,start_sync_server,create_pairing_code,pair_device,store_sync_pairing,revoke_sync_device,list_transfers,confirm_transfer_receipt,cancel_transfer,lookup_warranty_serial,create_transfer,create_return,register_warranty_serial,sell_warranty_serial,create_customer_payment,create_supplier_payment,list_customer_opening_debts,list_supplier_opening_debts,create_customer_opening_payment,create_supplier_opening_payment,cancel_customer_opening_payment,cancel_supplier_opening_payment,create_expense,cancel_customer_payment,cancel_supplier_payment,cancel_expense,profit_for_period,customer_ageing,customer_refund_payable,supplier_ageing,total_warehouse_report,revenue_by_product_report,revenue_by_industry_report,profit_report,stock_movement_report,customer_ageing_report,supplier_ageing_report,create_stocktake,import_legacy_csv,configure_backup,backup_now,restore_backup,backup_status,check_update_manifest]
+    tauri::generate_handler![loan_report,post_loan,list_warehouses,save_warehouse,retire_warehouse,delete_warehouse,list_groups,save_group,delete_group,list_products,save_product,retire_product,delete_product,list_units,add_unit,search_products,resolve_product_warehouse,list_suppliers,save_supplier,list_purchases,create_purchase,cancel_purchase,replace_purchase,list_sync_conflicts,supplier_refund_receivable,resolve_sync_conflict,mark_sync_refund_paid,list_customers,save_customer,list_prices,set_product_prices,set_current_user,set_director_pin,current_user,auth_status,close_period,reopen_period,period_status,list_audit_log,list_cancellation_requests,approve_cancellation,list_sales,create_sale,cancel_sale,replace_sale,sync_status,negative_stock_list,confirm_cross_warehouse,sync_now_command,start_sync_server,create_pairing_code,pair_device,store_sync_pairing,revoke_sync_device,list_transfers,confirm_transfer_receipt,cancel_transfer,lookup_warranty_serial,create_transfer,create_return,register_warranty_serial,sell_warranty_serial,create_customer_payment,create_supplier_payment,list_customer_opening_debts,list_supplier_opening_debts,create_customer_opening_payment,create_supplier_opening_payment,cancel_customer_opening_payment,cancel_supplier_opening_payment,create_expense,cancel_customer_payment,cancel_supplier_payment,cancel_expense,profit_for_period,customer_ageing,customer_refund_payable,supplier_ageing,total_warehouse_report,revenue_by_product_report,revenue_by_industry_report,profit_report,stock_movement_report,customer_ageing_report,supplier_ageing_report,create_stocktake,import_legacy_csv,configure_backup,backup_now,restore_backup,backup_status,check_update_manifest]
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

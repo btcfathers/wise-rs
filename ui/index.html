@@ -3,13 +3,16 @@
   <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="theme-color" content="#f5f7fa">
+    <meta name="theme-color" content="#005B58">
     <title>WISE</title>
     <link rel="stylesheet" href="./styles.css">
   </head>
   <body>
     <main id="setup-card" class="setup-card">
-      <p class="eyebrow">WAREHOUSE · INVENTORY · SALES · EXPENSES</p>
+      <div class="brand">
+        <img src="./wise.svg" alt="WISE" width="148" height="36">
+        <span>Quản lý doanh nghiệp</span>
+      </div>
       <h1>Chào mừng đến với WISE</h1>
       <p class="intro">Chọn cách máy tính này sẽ tham gia hệ thống.</p>
       <section id="role-picker" aria-labelledby="role-heading">
@@ -48,20 +51,21 @@
     <main id="catalog-app" class="catalog-app" hidden>
       <aside class="sidebar">
         <div class="brand">
-          <b>WISE</b>
-          <span id="sidebar-store">Quản lý cửa hàng</span>
+          <img src="./wise-inverse.svg" alt="WISE" width="148" height="36">
+          <span>Quản lý doanh nghiệp</span>
+          <span id="sidebar-store"></span>
         </div>
         <nav id="module-nav" aria-label="Module nghiệp vụ">
-          <button type="button" data-module="overview" aria-controls="module-overview" aria-current="page">Tổng quan</button>
-          <button type="button" data-module="sales" aria-controls="module-sales" aria-current="false">Bán hàng</button>
-          <button type="button" data-module="inventory" aria-controls="module-inventory" aria-current="false">Kho</button>
-          <button type="button" data-module="purchasing" aria-controls="module-purchasing" aria-current="false">Mua hàng</button>
-          <button type="button" data-module="debt" aria-controls="module-debt" aria-current="false">Công nợ</button>
-          <button type="button" data-module="expenses" aria-controls="module-expenses" aria-current="false">Chi phí</button>
-          <button type="button" data-module="reports" aria-controls="module-reports" aria-current="false">Báo cáo</button>
-          <button type="button" data-module="system" aria-controls="module-system" aria-current="false">Hệ thống</button>
+          <button type="button" data-module="overview" aria-controls="module-overview" aria-current="page">Tổng quan<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 3h7v8H3z M14 3h7v5h-7z M3 15h7v6H3z M14 12h7v9h-7z"/></svg></button>
+          <button type="button" data-module="sales" aria-controls="module-sales" aria-current="false">Bán hàng<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 8h16l1 11q0 2-2 2H5q-2 0-2-2z M8 10V7a4 4 0 0 1 8 0v3"/></svg></button>
+          <button type="button" data-module="inventory" aria-controls="module-inventory" aria-current="false">Kho<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2 21V8l10-5 10 5v13H2Z M6 21V10h12v11 M6 14h12 M6 17.5h12"/></svg></button>
+          <button type="button" data-module="purchasing" aria-controls="module-purchasing" aria-current="false">Mua hàng<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2 3h3l2.6 12q.2 1 1.4 1h9q1 0 1.3-1L22 7H6 M9 21a1.3 1.3 0 1 1 0-2.6A1.3 1.3 0 0 1 9 21 M18 21a1.3 1.3 0 1 1 0-2.6A1.3 1.3 0 0 1 18 21"/></svg></button>
+          <button type="button" data-module="debt" aria-controls="module-debt" aria-current="false">Công nợ<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M17 8V4q0-1-1-1H5a2 2 0 0 0 0 4h14q2 0 2 2v10q0 2-2 2H5q-2 0-2-2V5 M21 11h-5a3 3 0 0 0 0 6h5 M16 14h.5"/></svg></button>
+          <button type="button" data-module="expenses" aria-controls="module-expenses" aria-current="false">Chi phí<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21z M9 8h6 M9 12h6 M9 16h2"/></svg></button>
+          <button type="button" data-module="reports" aria-controls="module-reports" aria-current="false">Báo cáo<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 3v16q0 2 2 2h16 M8 16v-5 M13 16V5 M18 16V8"/></svg></button>
+          <button type="button" data-module="system" aria-controls="module-system" aria-current="false">Hệ thống<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 6h4m4 0h10 M3 12h11m4 0h3 M3 18h5m4 0h9 M11 6a2 2 0 1 1-4 0 2 2 0 1 1 4 0 M18 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0 M12 18a2 2 0 1 1-4 0 2 2 0 1 1 4 0"/></svg></button>
         </nav>
-        <p class="sidebar-note">Làm việc trên máy này<br>Tiếp tục bán hàng khi mất mạng</p>
+        <p class="sidebar-note">Làm việc trên máy này,<br>tiếp tục bán hàng khi mất mạng.</p>
       </aside>
       <div class="workspace">
         <header id="app-topbar" class="app-topbar">
@@ -81,12 +85,34 @@
         <div id="module-content" class="module-content">
           <p id="catalog-status" aria-live="polite"></p>
           <div id="module-overview" class="module-screen" data-module-screen="overview" aria-label="Tổng quan">
-            <section class="card">
-              <h2>Trạng thái trên máy này</h2>
+            <section class="dashboard" aria-label="Kết quả kinh doanh">
+              <div id="period-options" role="group" aria-label="Kỳ thống kê">
+                <button type="button" id="period-today-btn">Hôm nay</button>
+                <button type="button" id="period-yesterday-btn">Hôm qua</button>
+                <button type="button" id="period-week-btn">7 ngày qua</button>
+                <button type="button" id="period-month-btn">Tháng này</button>
+                <button type="button" id="period-previous-btn">Tháng trước</button>
+                <button type="button" id="period-custom-btn" aria-controls="period-custom">Tùy chọn</button>
+              </div>
+              <form id="period-custom" hidden novalidate>
+                <label>Từ ngày<input type="date" id="period-start" required></label>
+                <label>Đến ngày<input type="date" id="period-end" required></label>
+                <button type="submit">Áp dụng</button>
+                <span class="error" role="alert" id="period-error"></span>
+              </form>
+              <div class="overview-toolbar">
+                <div><strong id="overview-stamp" aria-live="polite"></strong>
+                  <small id="overview-scope">Dữ liệu trên máy này · Tạm tính khi chưa đối soát đủ</small></div>
+                <button type="button" class="secondary" id="overview-refresh">Làm mới</button>
+              </div>
+              <div id="overview-data"></div>
+            </section>
+            <details class="device-info">
+              <summary>Trạng thái trên máy này</summary>
               <p id="sync-summary">Đang đọc trạng thái đồng bộ…</p>
               <p id="negative-stock-summary">Chưa có dữ liệu đối soát tồn âm.</p>
               <p>Giá vốn và công nợ còn tạm tính khi chưa đối soát đủ với máy chủ. Không suy ra kết nối hiện tại từ lần đồng bộ trước.</p>
-            </section>
+            </details>
             <section class="card">
               <h2>Thao tác thường dùng</h2>
               <button type="button" data-open-module="sales">Tạo phiếu bán</button>
@@ -305,6 +331,40 @@
             </section>
           </div>
           <div id="module-debt" class="module-screen" data-module-screen="debt" aria-label="Công nợ" hidden>
+            <section class="card" id="loan-center">
+              <h2>Vay ngân hàng</h2>
+              <p>Ghi tại máy chủ hoặc máy độc lập, theo giờ Việt Nam. Mỗi lần giải ngân dùng một mã khoản vay. Nhập theo thứ tự thời gian.</p>
+              <div id="loan-current" aria-live="polite"></div>
+              <form id="loan-form" hidden>
+                <label>Nghiệp vụ<select name="kind" id="loan-kind">
+                  <option value="draw">Nhận tiền vay</option>
+                  <option value="rate">Điều chỉnh lãi suất</option>
+                  <option value="plan">Thêm kỳ trả dự kiến</option>
+                  <option value="accrue">Ghi nhận chi phí lãi vay</option>
+                  <option value="pay">Thanh toán gốc / lãi</option>
+                  <option value="reverse">Đảo dòng cuối · Giám đốc</option>
+                </select></label>
+                <label id="loan-code-wrap">Mã khoản vay<input name="code" maxlength="50"></label>
+                <label id="loan-select-wrap">Khoản vay<select name="contract" id="loan-select"></select></label>
+                <label id="loan-bank-wrap">Ngân hàng<input name="bank" maxlength="90"></label>
+                <label>Số chứng từ riêng cho từng lần ghi<input name="reference" required maxlength="60"></label>
+                <label id="loan-time-wrap">Thời điểm ghi sổ<input name="at" type="datetime-local" step="1"></label>
+                <label id="loan-mode-wrap">Lịch trả nợ<select id="loan-mode" name="mode"><option value="auto">Tự động · Gốc đều hằng tháng</option><option value="manual">Nhập thủ công</option></select></label>
+                <label id="loan-rate-wrap">Lãi suất (%/năm)<input id="loan-rate" name="rate" inputmode="decimal" placeholder="Ví dụ 8,5" required></label>
+                <label id="loan-extra-wrap">Lãi phạt cộng thêm (%/năm)<input name="extra" id="loan-extra" inputmode="decimal" value="0" required></label>
+                <label id="loan-effective-wrap">Áp dụng từ ngày<input name="effective" type="date" required></label>
+                <label id="loan-months-wrap">Số kỳ hằng tháng<input name="months" type="number" min="1" max="600" required></label>
+                <label id="loan-first-wrap">Ngày trả kỳ đầu<input name="first" type="date" required></label>
+                <label id="loan-due-wrap"><span id="loan-due-label">Ngày đáo hạn</span><input name="due" type="date"></label>
+                <label id="loan-principal-wrap">Gốc (đ)<input name="principal" inputmode="numeric" placeholder="0"></label>
+                <label id="loan-interest-wrap">Lãi (đ)<input id="loan-interest" name="interest" inputmode="numeric" placeholder="0"></label>
+                <label>Diễn giải / lý do đảo<input name="memo" maxlength="250"></label>
+                <p class="loan-help" id="loan-help"></p>
+                <button id="loan-post">Ghi sổ</button>
+              </form>
+              <p id="loan-result" role="status"></p>
+              <div id="loan-history"></div>
+            </section>
             <section class="card">
               <h2>Tuổi nợ theo mốc ngày</h2>
               <form id="ageing-form">
@@ -343,6 +403,12 @@
           </div>
           <div id="module-expenses" class="module-screen" data-module-screen="expenses" aria-label="Chi phí" hidden>
             <section class="card">
+              <h2>Chi phí tài chính · Lãi vay</h2>
+              <div id="interest-summary" aria-live="polite"></div>
+              <p>Ghi lãi tại Công nợ → Vay ngân hàng. Không nhập lại vào Hoạt động khác.</p>
+              <button type="button" data-open-module="debt">Mở sổ vay</button>
+            </section>
+            <section class="card">
               <h2>Ghi chi phí kỳ</h2>
               <p>Thuê kho, xăng dầu, lương và chi phí hoạt động. Cước nhập hàng ghi tại Mua hàng để phân bổ giá vốn.</p>
               <form id="expense-form">
@@ -357,7 +423,11 @@
             </section>
           </div>
           <div id="module-reports" class="module-screen" data-module-screen="reports" aria-label="Báo cáo" hidden>
-            <section class="card">
+            <section class="card" id="metric-detail" hidden>
+              <button type="button" id="metric-back" class="secondary">← Tổng quan</button>
+              <div id="metric-content" aria-live="polite"></div>
+            </section>
+            <section class="card" id="period-reports">
               <h2>Báo cáo theo kỳ</h2>
               <p>Báo cáo từ dữ liệu trên máy này, có thể tạm tính khi chưa đồng bộ đủ. Khoảng ngày theo giờ Việt Nam: từ đầu ngày bắt đầu đến hết ngày kết thúc. Giá trị do backend trả về.</p>
               <form id="report-form">

@@ -157,7 +157,7 @@ fn item5_limits_bad_and_single_oversize_do_not_stall() {
 // Transport-neutral companion coverage keeps exercising the complete gates when
 // the execution sandbox denies loopback listeners. TCP acceptance tests above remain intact.
 fn pull_direct(server:&Connection,client:&mut Connection,device:&str,token:&str) -> Vec<serde_json::Value> {
-    let mut req=PullRequest{device_id:device.into(),token:token.into(),user_name:"Local director".into(),user_role:"director".into(),offset:0,snapshot_id:None};
+    let mut req=PullRequest{device_id:device.into(),token:token.into(),user_name:"Local director".into(),user_role:"director".into(),offset:0,snapshot_id:None,ageing_version:None};
     let mut all=Vec::new();
     let at=loop {
         let page=apply_pull(server,&req,50).unwrap();
@@ -241,7 +241,7 @@ fn item5_pull_pages_are_bounded_consistent_and_device_scoped() {
     set_home_warehouse(&a,"OTHER").unwrap();create_sale_and_enqueue(&mut a,1,"retail",2,0,0,vec![line(p,w,u,1_000)]).unwrap();
     let doc=pending(&a).unwrap()[0].clone();assert!(apply_push(&mut server,&request("A",&ta,vec![doc.clone()]),3).unwrap().acks[0].accepted);
     for i in 0..230 {sales::save_customer(&server,None,&format!("C-{i:03}-{}","x".repeat(600)),"Khách thử","retail").unwrap();}
-    let mut req=PullRequest{device_id:"A".into(),token:ta.clone(),user_name:"Local director".into(),user_role:"director".into(),offset:0,snapshot_id:None};
+    let mut req=PullRequest{device_id:"A".into(),token:ta.clone(),user_name:"Local director".into(),user_role:"director".into(),offset:0,snapshot_id:None,ageing_version:None};
     let first=apply_pull(&server,&req,10).unwrap();assert!(first.next_offset.is_some());assert!(first.rows.len()<PULL_MAX_ROWS);assert!(serde_json::to_vec(&first).unwrap().len()<=PULL_MAX_BYTES);
     // A page sequence retains the snapshot even if the underlying database changes.
     sales::save_customer(&server,None,"AFTER-SNAPSHOT","Khách sau","retail").unwrap();
@@ -266,7 +266,7 @@ fn item5_migrates_legacy_outbox_and_rejects_unbound_token() {
     assert_eq!(db.query_row("SELECT SUM(attempts) FROM sync_outbox",[],|r|r.get::<_,i64>(0)).unwrap(),28);
     db.execute("UPDATE sync_outbox SET status='conflict' WHERE global_id='failed'",[]).unwrap();
     let code=create_pairing_code(&db,1).unwrap();let token=pair_device(&db,&code,"A","Bound","director",2).unwrap();db.execute("UPDATE sync_devices SET user_name='',user_role=''",[]).unwrap();
-    let req=PullRequest{device_id:"A".into(),token,user_name:"Bound".into(),user_role:"director".into(),offset:0,snapshot_id:None};assert!(apply_pull(&db,&req,3).unwrap_err().to_string().contains("ghép nối"));
+    let req=PullRequest{device_id:"A".into(),token,user_name:"Bound".into(),user_role:"director".into(),offset:0,snapshot_id:None,ageing_version:None};assert!(apply_pull(&db,&req,3).unwrap_err().to_string().contains("ghép nối"));
 }
 #[test]
 fn item5_supplier_conflict_records_excess_receivable() {

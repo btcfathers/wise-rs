@@ -601,6 +601,45 @@ business data, credentials or server addresses may ever be committed.
   refund APIs remain unchanged. Reports never write or rebuild any ledger.
   The total-warehouse report retains its separate exclusive cutoff above.
 
+### 7.2 Cross-machine debt-ageing snapshot decisions (2027-01-01)
+
+- A paired client reads system ageing from a replaceable, read-only server
+  projection, not its partial local business history or current balance
+  adjustments. Pull requests opt into `ageing_version=1`; legacy requests keep
+  their existing row schema. Older servers may still sync stock, but without
+  the ageing marker a new client cannot claim debt coverage.
+- The existing materialized paged snapshot includes party business codes and
+  names and individual effective-time debt facts. It uses the same integer-dong
+  per-source calculation as local/server ageing, including payments, returns,
+  cancellations, replacements and openings. Facts never post business documents
+  or ledger entries on the client. Parties absent from the local catalogue
+  still appear by business code. SQLite numeric IDs are never cross-machine
+  identity. Both per-party and aggregate reads use this projection when paired.
+- Coverage means complete **at the materialized server snapshot**, not proof
+  that every offline client has submitted its work. The versioned marker holds
+  snapshot ID and expected ageing row count. A client verifies page identity,
+  timestamp, contiguous offsets, marker identity and total ageing row count,
+  then replaces the projection atomically after the final page. Failed or
+  interrupted pulls preserve the previous snapshot and cannot mark a new pull
+  complete. Pairing changes and restore invalidate ageing coverage.
+- Report IPC includes status, Vietnamese reasons, server snapshot timestamp and
+  ID, pending-opening count, rows and an optional total. A paired report always
+  carries `stale` or `incomplete`: cached data cannot establish current network
+  availability or exclude later/backdated server arrivals. Pending/conflicted
+  outbox entries and local-only openings are disclosed. The UI labels positive
+  cached figures as belonging to that snapshot, withholds cached zero totals
+  and zero rows, and clears previous results on report failure. No completed
+  ageing snapshot means no numerical system report. Unpaired standalone/server
+  reports retain complete local reporting, including legitimate zero totals.
+- Opening imports and opening-debt payments remain local-only. Every opening
+  present on a paired client is **awaiting reconciliation** and excluded from
+  system ageing; pulling does not approve it. Source-ID replay semantics remain
+  unchanged. Only server-owned opening facts enter the system projection.
+  There is no new reconciliation/approval command or automatic opening upload
+  in this change. Original documents, opening entries and payment history remain
+  immutable; local balance/payment APIs retain their existing local semantics.
+
+
 ## 8. Backup, restore, updates
 
 - Automatic scheduled backup of the server database to a user-chosen

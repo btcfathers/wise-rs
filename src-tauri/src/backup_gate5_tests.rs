@@ -70,7 +70,7 @@ fn rejected(db: &mut Connection, device: &str, token: &str, role: &str) {
     let err = sync::apply_push(db, &request(device, token, role), 110).unwrap_err().to_string();
     assert!(err.contains("thu hồi") || err.contains("không khớp"), "{err}");
     let pull = sync::PullRequest { device_id: device.into(), token: token.into(), user_name: "Local director".into(),
-        user_role: role.into(), offset: 0, snapshot_id: None };
+        user_role: role.into(), offset: 0, snapshot_id: None,ageing_version:None };
     assert!(sync::apply_pull(db, &pull, 110).is_err());
 }
 fn expense(db: &mut Connection, time: i64) {

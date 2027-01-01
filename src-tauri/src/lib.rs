@@ -186,8 +186,8 @@ fn cancel_supplier_opening_payment(db:tauri::State<'_,Database>,payment_id:i64)-
 #[tauri::command] fn revenue_by_industry_report(db:tauri::State<'_,Database>,from:i64,to:i64)->Result<Vec<reports::RevenueRow>,String>{with_db(&db,|c|reports::revenue_by_industry(c,from,to))}
 #[tauri::command] fn profit_report(db:tauri::State<'_,Database>,from:i64,to:i64)->Result<ledgers::Profit,String>{with_db(&db,|c|reports::profit(c,from,to))}
 #[tauri::command] fn stock_movement_report(db:tauri::State<'_,Database>,from:i64,to:i64,warehouse_id:Option<i64>,group_id:Option<i64>)->Result<Vec<reports::MovementRow>,String>{with_db(&db,|c|reports::stock_movement(c,from,to,warehouse_id,group_id))}
-#[tauri::command] fn customer_ageing_report(db:tauri::State<'_,Database>,as_of:i64)->Result<Vec<reports::AgeingSummary>,String>{with_db(&db,|c|reports::customer_ageing(c,as_of))}
-#[tauri::command] fn supplier_ageing_report(db:tauri::State<'_,Database>,as_of:i64)->Result<Vec<reports::AgeingSummary>,String>{with_db(&db,|c|reports::supplier_ageing(c,as_of))}
+#[tauri::command] fn customer_ageing_report(db:tauri::State<'_,Database>,as_of:i64)->Result<reports::AgeingReport,String>{with_db(&db,|c|reports::ageing_report(c,true,as_of))}
+#[tauri::command] fn supplier_ageing_report(db:tauri::State<'_,Database>,as_of:i64)->Result<reports::AgeingReport,String>{with_db(&db,|c|reports::ageing_report(c,false,as_of))}
 
 // Use the same command registry for the desktop and IPC authorization regressions.
 fn command_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static {

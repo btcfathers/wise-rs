@@ -227,77 +227,107 @@ fn payment_reversal_time(db: &Connection, kind: &str, id: i64, global: &str) -> 
         "Không xác định được ngày hiệu lực bút toán đảo thu/trả cũ; chưa thể lập tuổi nợ lịch sử.".into()))
 }
 
-fn payments_as_of(db: &Connection, prefix: &str, link: &str, id: i64, as_of: i64) -> rusqlite::Result<i64> {
-    // Identifiers are supplied only by the fixed customer/supplier cases below.
+/// Read-only, effective-time debt projection. Source keys are snapshot-local;
+/// party business codes, never SQLite party IDs, cross machines.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct AgeingFact {
+    pub source_key: String,
+    pub debt_time: Option<i64>,
+    pub cancelled_at: Option<i64>,
+    pub effective_time: Option<i64>,
+    pub amount: i64,
+}
+
+fn payment_facts(db: &Connection, prefix: &str, link: &str, id: i64,
+    source: &AgeingFact, facts: &mut Vec<AgeingFact>) -> rusqlite::Result<()> {
     let mut stmt = db.prepare(&format!(
         "SELECT e.amount,e.kind,p.id,p.global_id,p.payment_time
          FROM {prefix}_payment_entries e JOIN {prefix}_payments p ON p.id=e.payment_id
          WHERE e.{link}=?1"))?;
-    let mut total = 0;
     for row in stmt.query_map([id], |r| Ok((r.get::<_,i64>(0)?, r.get::<_,String>(1)?,
         r.get::<_,i64>(2)?, r.get::<_,String>(3)?, r.get::<_,i64>(4)?)))? {
         let (amount, kind, payment, global, original_time) = row?;
         let time = if kind == "reversal" {
             payment_reversal_time(db, &format!("{prefix}_payment"), payment, &global)?
         } else { original_time };
-        if time <= as_of { total += amount; }
+        facts.push(AgeingFact {effective_time:Some(time), amount, ..source.clone()});
     }
-    Ok(total)
+    Ok(())
 }
 
-/// Ageing uses an inclusive effective-time cutoff, including cancelled
-/// documents until their reversal takes effect. Each positive document net is
-/// bucketed separately so refunds never offset another outstanding document.
-fn ageing(db: &Connection, customer: bool, id: i64, as_of: i64) -> rusqlite::Result<Vec<AgeingBucket>> {
-    let mut amounts = [0; 5];
+pub(crate) fn ageing_facts(db: &Connection, customer: bool, id: i64, cutoff: Option<i64>) -> rusqlite::Result<Vec<AgeingFact>> {
+    let through=cutoff.unwrap_or(i64::MAX);
+    let mut facts = Vec::new();
     let (party, documents, link) = if customer {
         ("customer", "sales", "sale_id")
     } else { ("supplier", "purchases", "purchase_id") };
     let mut stmt = db.prepare(&format!(
         "SELECT id,document_time,total-paid,status FROM {documents}
-         WHERE {party}_id=?1 AND document_time<=?2"))?;
+         WHERE {party}_id=?1 AND document_time<=?2 ORDER BY id"))?;
     let has_returns = customer && db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='returns')",
         [], |r| r.get::<_,bool>(0))?;
-    for row in stmt.query_map(params![id, as_of], |r| Ok((r.get::<_,i64>(0)?,
+    for row in stmt.query_map(params![id, through], |r| Ok((r.get::<_,i64>(0)?,
         r.get::<_,i64>(1)?, r.get::<_,i64>(2)?, r.get::<_,String>(3)?)))? {
         let (document, time, initial, status) = row?;
-        if status == "cancelled" {
-            // Both local and server correction paths use this stable local
-            // stock reversal identity, including replacement documents.
+        let cancelled_at = if status == "cancelled" {
             let reversal = if customer { format!("sale:{document}:cancel") }
                 else { format!("{document}:cancel") };
-            let cancelled_at: i64 = db.query_row(
+            Some(db.query_row(
                 "SELECT MIN(document_time) FROM stock_entries WHERE document_id=?1 AND kind='reversal'",
-                [reversal], |r| r.get(0))?;
-            if cancelled_at <= as_of { continue; }
-        }
-        let mut net = initial + payments_as_of(db, party, link, document, as_of)?;
+                [reversal], |r| r.get::<_,i64>(0))?)
+        } else {None};
+        if cutoff.is_some() && cancelled_at.is_some_and(|t| t<=through) {continue;}
+        let source=AgeingFact {source_key:format!("document:{document}"),debt_time:Some(time),
+            cancelled_at,effective_time:Some(time),amount:initial};
+        facts.push(source.clone());
+        payment_facts(db,party,link,document,&source,&mut facts)?;
         if has_returns {
-            // Return ledger entries link to the sale but have no timestamp;
-            // their immutable source lines retain the exact posted amount.
-            let returned: i64 = db.query_row(
-                "SELECT COALESCE(SUM(rl.sale_amount),0) FROM return_lines rl
+            let mut returns=db.prepare(
+                "SELECT r.document_time,rl.sale_amount FROM return_lines rl
                  JOIN returns r ON r.id=rl.return_id JOIN sale_lines sl ON sl.id=rl.original_sale_line_id
-                 WHERE sl.sale_id=?1 AND r.document_time<=?2",
-                params![document, as_of], |r| r.get(0))?;
-            net -= returned;
+                 WHERE sl.sale_id=?1 ORDER BY rl.id")?;
+            for row in returns.query_map([document],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?)))? {
+                let (time,amount)=row?;
+                facts.push(AgeingFact {effective_time:Some(time),amount:-amount,..source.clone()});
+            }
         }
-        if net > 0 { amounts[bucket((as_of-time).div_euclid(86_400))] += net; }
     }
     let mut openings = db.prepare(&format!(
         "SELECT id,debt_time,amount FROM {party}_opening_entries
-         WHERE {party}_id=?1 AND (debt_time IS NULL OR debt_time<=?2)"))?;
-    for row in openings.query_map(params![id, as_of], |r| Ok((r.get::<_,i64>(0)?,
+         WHERE {party}_id=?1 AND (debt_time IS NULL OR debt_time<=?2) ORDER BY id"))?;
+    for row in openings.query_map(params![id, through], |r| Ok((r.get::<_,i64>(0)?,
         r.get::<_,Option<i64>>(1)?, r.get::<_,i64>(2)?)))? {
         let (opening, time, initial) = row?;
-        let net = initial + payments_as_of(db, &format!("{party}_opening"), "opening_entry_id", opening, as_of)?;
-        if net > 0 {
-            amounts[time.map(|t| bucket((as_of-t).div_euclid(86_400))).unwrap_or(0)] += net;
-        }
+        let source=AgeingFact {source_key:format!("opening:{opening}"),debt_time:time,
+            cancelled_at:None,effective_time:time,amount:initial};
+        facts.push(source.clone());
+        payment_facts(db,&format!("{party}_opening"),"opening_entry_id",opening,&source,&mut facts)?;
     }
-    Ok(["chua_den_han", "1-30", "31-60", "61-90", "tren_90"].into_iter()
-        .zip(amounts).map(|(label,amount)| AgeingBucket { label: label.into(), amount }).collect())
+    Ok(facts)
+}
+
+pub(crate) fn ageing_from_facts(facts: &[AgeingFact], as_of:i64) -> Vec<AgeingBucket> {
+    let mut nets=std::collections::BTreeMap::<&str,(Option<i64>,i64)>::new();
+    for fact in facts {
+        if fact.debt_time.is_some_and(|t|t>as_of) || fact.effective_time.is_some_and(|t|t>as_of)
+            || fact.cancelled_at.is_some_and(|t|t<=as_of) {continue;}
+        let net=nets.entry(&fact.source_key).or_insert((fact.debt_time,0));
+        net.1+=fact.amount;
+    }
+    let mut amounts=[0;5];
+    for (time,net) in nets.into_values() {
+        if net>0 {amounts[time.map(|t|bucket((as_of-t).div_euclid(86_400))).unwrap_or(0)]+=net;}
+    }
+    ["chua_den_han", "1-30", "31-60", "61-90", "tren_90"].into_iter()
+        .zip(amounts).map(|(label,amount)| AgeingBucket {label:label.into(),amount}).collect()
+}
+
+fn ageing(db: &Connection, customer: bool, id: i64, as_of: i64) -> rusqlite::Result<Vec<AgeingBucket>> {
+    if crate::sync::is_paired_client(db)? {
+        return crate::reports::cached_party_ageing(db,customer,id,as_of);
+    }
+    Ok(ageing_from_facts(&ageing_facts(db,customer,id,Some(as_of))?,as_of))
 }
 pub fn customer_ageing(db:&Connection,id:i64,as_of:i64)->rusqlite::Result<Vec<AgeingBucket>>{ageing(db,true,id,as_of)} pub fn supplier_ageing(db:&Connection,id:i64,as_of:i64)->rusqlite::Result<Vec<AgeingBucket>>{ageing(db,false,id,as_of)}
 pub fn profit_for_period(db:&Connection,from:i64,to:i64)->rusqlite::Result<Profit> {

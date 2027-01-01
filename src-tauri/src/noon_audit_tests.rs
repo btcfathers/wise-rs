@@ -79,7 +79,7 @@ fn pair(server: &Connection, client: &Connection) -> String {
 
 fn pull(server: &Connection, client: &mut Connection, token: &str, now: i64) {
     let mut request = PullRequest { device_id: "FAKE-CLIENT".into(), token: token.into(),
-        user_name: "Local director".into(), user_role: "director".into(), offset: 0, snapshot_id: None };
+        user_name: "Local director".into(), user_role: "director".into(), offset: 0, snapshot_id: None,ageing_version:None };
     let mut rows = Vec::new();
     loop {
         let page = apply_pull(server, &request, now).unwrap();

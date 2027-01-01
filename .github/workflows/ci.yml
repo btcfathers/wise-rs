@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, codex/gate5-restore-cancel, codex/gate5-refund-restore, codex/item13-invoice-ui, codex/item9-pin-argon2, codex/item11-12-sync-autostart, codex/debt-ageing-asof]
+    branches: [main, codex/gate5-restore-cancel, codex/gate5-refund-restore, codex/item13-invoice-ui, codex/item9-pin-argon2, codex/item11-12-sync-autostart, codex/debt-ageing-asof, codex/debt-ageing-cross-machine]
   pull_request:
 
 jobs:

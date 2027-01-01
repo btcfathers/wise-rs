@@ -290,12 +290,15 @@ fn prepare_recovery(db: &Connection, source: &Connection) -> rusqlite::Result<Co
             "sync_pairing" | "sync_pull_rows" | "sync_pull_sessions" | "backup_settings" |
             "sync_negative_stock" | "sync_cost_adjustments" | "sync_server_stock" |
             "sync_stock_adjustments" | "sync_customer_adjustments" | "sync_supplier_adjustments" |
-            "sync_supplier_refunds" | "sync_period_closures") { continue; }
+            "sync_supplier_refunds" | "sync_period_closures" | "sync_ageing_rows") { continue; }
         merge_table(&candidate, &archive, &table)?;
     }
     if table_exists(&candidate, "sync_outbox")? {
         candidate.execute("UPDATE sync_outbox SET status='pending' WHERE status IN('sent','failed')", [])?;
         candidate.execute("UPDATE sync_pairing SET used=1", [])?;
+        // Never claim complete debt coverage after recovery changes local history.
+        candidate.execute("DELETE FROM sync_ageing_rows", [])?;
+        candidate.execute("DELETE FROM sync_state WHERE key IN('ageing_snapshot_id','ageing_snapshot_at','ageing_pull_state')", [])?;
         // Never resume a paged pre-restore snapshot.
         candidate.execute("DELETE FROM sync_pull_rows", [])?;
         if table_exists(&candidate, "sync_pull_sessions")? { candidate.execute("DELETE FROM sync_pull_sessions", [])?; }

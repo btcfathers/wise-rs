@@ -26,7 +26,7 @@ fn pair(server: &Connection, client: &Connection) -> String {
 }
 fn pull_request(client: &Connection, token: &str) -> PullRequest {
     PullRequest { device_id:state_value(client,"device_id").unwrap().unwrap(), token:token.into(),
-        user_name:"Local director".into(), user_role:"director".into(), offset:0, snapshot_id:None }
+        user_name:"Local director".into(), user_role:"director".into(), offset:0, snapshot_id:None,ageing_version:None }
 }
 fn pull(server: &Connection, client: &mut Connection, token: &str) {
     let mut req = pull_request(client, token); let mut rows = Vec::new();

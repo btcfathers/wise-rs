@@ -357,7 +357,7 @@ pub fn serve_once(listener:&TcpListener,db:&mut Connection)->std::io::Result<()>
     let body=&buf[header_end..header_end+length];
     let response=match path.as_str() {
         "/api/v1/sync/push"=>serde_json::from_slice::<PushRequest>(body).map_err(|_|"JSON không hợp lệ.".to_string()).and_then(|r|apply_push(db,&r,unix_now()).map_err(|e|error_vi(&e))).and_then(|r|serde_json::to_string(&r).map_err(|e|e.to_string())),
-        "/api/v1/sync/pull"=>serde_json::from_slice::<PullRequest>(body).or_else(|_|serde_json::from_slice::<(String,String)>(body).map(|(device_id,token)|PullRequest{device_id,token,user_name:String::new(),user_role:String::new(),offset:0,snapshot_id:None})).map_err(|_|"JSON không hợp lệ.".to_string()).and_then(|r|apply_pull(db,&r,unix_now()).map_err(|e|error_vi(&e))).and_then(|r|serde_json::to_string(&r).map_err(|e|e.to_string())),
+        "/api/v1/sync/pull"=>serde_json::from_slice::<PullRequest>(body).or_else(|_|serde_json::from_slice::<(String,String)>(body).map(|(device_id,token)|PullRequest{device_id,token,user_name:String::new(),user_role:String::new(),offset:0,snapshot_id:None,ageing_version:None})).map_err(|_|"JSON không hợp lệ.".to_string()).and_then(|r|apply_pull(db,&r,unix_now()).map_err(|e|error_vi(&e))).and_then(|r|serde_json::to_string(&r).map_err(|e|e.to_string())),
         "/api/v1/sync/pair"=>serde_json::from_slice::<PairRequest>(body).map_err(|_|"JSON không hợp lệ.".to_string()).and_then(|r|pair_device(db,&r.code,&r.device_id,&r.user_name,&r.user_role,unix_now()).and_then(|token|serde_json::to_string(&PairResponse{device_id:r.device_id,token}).map_err(|e|vi(&e.to_string()))).map_err(|e|error_vi(&e))),
         _=>return http_reply(&mut stream,404,"{}"),
     };
@@ -438,15 +438,18 @@ pub fn cost_adjustment(db: &Connection, global_id: &str, line_index: i64) -> rus
 }
 
 pub fn store_device_token(db: &Connection, token: &str) -> rusqlite::Result<()> {
-    if let Ok(actor)=crate::governance::current_actor(db){store_pairing_actor(db,&actor.name,&actor.role)?;}
-    db.execute("INSERT INTO sync_state(key,value) VALUES('device_token',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [token])?;
-    Ok(())
+    let tx=db.unchecked_transaction()?;
+    if let Ok(actor)=crate::governance::current_actor(&tx){store_pairing_actor(&tx,&actor.name,&actor.role)?;}
+    tx.execute("DELETE FROM sync_state WHERE key IN('ageing_snapshot_id','ageing_snapshot_at','ageing_pull_state')",[])?;
+    tx.execute("DELETE FROM sync_ageing_rows",[])?;
+    tx.execute("INSERT INTO sync_state(key,value) VALUES('device_token',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [token])?;
+    tx.commit()
 }
 pub fn set_home_warehouse(db: &Connection, code: &str) -> rusqlite::Result<()> {
     db.execute("INSERT INTO sync_state(key,value) VALUES('home_warehouse_code',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [code])?;
     Ok(())
 }
-fn state_value(db: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
+pub(crate) fn state_value(db: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
     db.query_row("SELECT value FROM sync_state WHERE key=?1", [key], |r| r.get(0)).optional()
 }
 
@@ -460,6 +463,7 @@ pub fn confirm_on_server(db: &Connection, global_id: &str) -> rusqlite::Result<(
 /// stock snapshot, freshness stamp, negative-stock list and confirmations.
 /// Unacked local documents are never overwritten.
 pub fn sync_now(db:&mut Connection,addr:SocketAddr)->Result<SyncStatus,String> {
+    db.execute("INSERT INTO sync_state VALUES('ageing_pull_state','incomplete') ON CONFLICT(key) DO UPDATE SET value=excluded.value",[]).map_err(|e|error_vi(&e))?;
     let device_id=state_value(db,"device_id").map_err(|e|error_vi(&e))?.ok_or("Máy chưa có mã thiết bị đồng bộ.")?;
     let token=state_value(db,"device_token").map_err(|e|error_vi(&e))?.ok_or("Máy chưa ghép nối; hãy ghép nối trước khi đồng bộ.")?;
     let has_actor:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='current_user')",[],|r|r.get(0)).map_err(|e|error_vi(&e))?;
@@ -469,19 +473,26 @@ pub fn sync_now(db:&mut Connection,addr:SocketAddr)->Result<SyncStatus,String> {
     if actor.is_some_and(|a|a.name!=user_name || a.role!=user_role){return Err("Người dùng hiện tại khác người dùng đã ghép nối; hãy ghép nối lại.".into())}
     let req=PushRequest{protocol_version:PROTOCOL_VERSION,device_id:device_id.clone(),token:token.clone(),user_name:user_name.clone(),user_role:user_role.clone(),documents:Vec::new()};
     for batch in pending_batches(db,req).map_err(|e|error_vi(&e))? {send_batch(db,addr,&batch)?;}
-    let mut request=PullRequest{device_id,token,user_name,user_role,offset:0,snapshot_id:None};
+    let mut request=PullRequest{device_id,token,user_name,user_role,offset:0,snapshot_id:None,ageing_version:Some(1)};
     let mut rows=Vec::new();
+    let mut identity:Option<(String,i64)>=None;
     let snapshot_at=loop {
         let body=serde_json::to_string(&request).map_err(|e|e.to_string())?;
         let reply=post_json(addr,"/api/v1/sync/pull",&body)?;
         let page:PullPage=decode_reply(&reply)?;
         if page.rows.len()>PULL_MAX_ROWS || reply.len()>PULL_MAX_BYTES {return Err("Ảnh chụp vượt giới hạn giao thức.".into())}
+        let current=(page.snapshot_id.clone(),page.snapshot_at);
+        if identity.as_ref().is_some_and(|id|id!=&current) {return Err("Ảnh chụp thay đổi giữa các trang; hãy đồng bộ lại từ đầu.".into());}
+        identity=Some(current);
         rows.extend(page.rows);
         if let Some(offset)=page.next_offset {
-            if offset<=request.offset {return Err("Con trỏ đồng bộ không tiến lên.".into())}
+            if offset<=request.offset || offset!=rows.len() {return Err("Con trỏ đồng bộ không liên tục.".into())}
             request.offset=offset;request.snapshot_id=Some(page.snapshot_id);
         }else{break page.snapshot_at}
     };
+    if rows.iter().filter_map(|r|r.get("ageing_snapshot")).any(|m|m["id"].as_str()!=identity.as_ref().map(|v|v.0.as_str())) {
+        return Err("Dấu hoàn tất không thuộc ảnh chụp tuổi nợ đã kéo; hãy đồng bộ lại.".into());
+    }
     receive_snapshot(db,&rows,snapshot_at).map_err(|e|error_vi(&e))?;
     status(db,"client").map_err(|e|error_vi(&e))
 }
@@ -1003,6 +1014,7 @@ fn migrate_item5(db: &Connection) -> rusqlite::Result<()> {
         CREATE TABLE IF NOT EXISTS sync_conflicts(global_id TEXT PRIMARY KEY,kind TEXT NOT NULL,device_id TEXT NOT NULL,user_name TEXT NOT NULL,original_global_id TEXT NOT NULL,party_code TEXT NOT NULL,amount INTEGER NOT NULL,owed_at_conflict INTEGER NOT NULL,excess INTEGER NOT NULL,payload_json TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',resolution TEXT,applied_amount INTEGER NOT NULL DEFAULT 0,excess_amount INTEGER NOT NULL DEFAULT 0,resolved_at INTEGER);
         CREATE TRIGGER IF NOT EXISTS sync_conflicts_no_delete BEFORE DELETE ON sync_conflicts BEGIN SELECT RAISE(ABORT,'conflict evidence is immutable'); END;
         CREATE TRIGGER IF NOT EXISTS sync_conflicts_content_immutable BEFORE UPDATE OF global_id,kind,device_id,user_name,original_global_id,party_code,amount,owed_at_conflict,excess,payload_json ON sync_conflicts BEGIN SELECT RAISE(ABORT,'conflict evidence is immutable'); END;
+        CREATE TABLE IF NOT EXISTS sync_ageing_rows(row_index INTEGER PRIMARY KEY,payload TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS sync_pull_rows(device_id TEXT NOT NULL,row_index INTEGER NOT NULL,snapshot_at INTEGER NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(device_id,row_index));
     ")?;
     let columns=tx.prepare("PRAGMA table_info(sync_conflicts)")?.query_map([],|r|r.get::<_,String>(1))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1256,6 +1268,7 @@ pub struct PullRequest {
     pub device_id:String, pub token:String,
     #[serde(default)] pub user_name:String, #[serde(default)] pub user_role:String,
     #[serde(default)] pub offset:usize, #[serde(default)] pub snapshot_id:Option<String>,
+    #[serde(default)] pub ageing_version:Option<i64>,
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub struct PullPage {
@@ -1297,11 +1310,19 @@ pub fn apply_pull(db:&Connection,request:&PullRequest,now:i64)->rusqlite::Result
             let own:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sync_conflicts WHERE global_id=?1 AND device_id=?2)",params![r.global_id,request.device_id],|r|r.get(0))?;
             if own {rows.push(serde_json::json!({"kind":"refund","data":r}));}
         }
+        let ageing=if request.ageing_version==Some(1) {crate::reports::ageing_snapshot(&tx)?}else{Vec::new()};
+        let ageing_count=ageing.len();
+        for data in ageing {
+            rows.push(serde_json::json!({"kind":"ageing","data":data}));
+        }
         // Mark completeness even with no periods, without adding a paging row
         // when ordinary snapshot data already exists.
         if rows.is_empty() { rows.push(serde_json::json!({"kind":"period_snapshot","data":{}})); }
         else { rows[0]["period_snapshot"]=serde_json::json!(true); }
         rows[0]["supplier_snapshot"]=serde_json::json!(true);
+        if request.ageing_version==Some(1) {
+            rows[0]["ageing_snapshot"]=serde_json::json!({"version":1,"id":id,"rows":ageing_count});
+        }
         for (index,row) in rows.iter().enumerate() {
             tx.execute("INSERT INTO sync_pull_rows VALUES(?1,?2,?3,?4)",params![request.device_id,index as i64,now,row.to_string()])?;
         }
@@ -1332,11 +1353,30 @@ pub(crate) fn receive_snapshot(db:&mut Connection,rows:&[serde_json::Value],snap
     }
     // Replace only the cache, never local period/audit or document history.
     tx.execute("DELETE FROM sync_period_closures", [])?;
+    let markers=rows.iter().filter_map(|r|r.get("ageing_snapshot")).collect::<Vec<_>>();
+    if markers.len()>1 || markers.first().is_some_and(|m|m["version"]!=1 || m["id"].as_str().map_or(true,|s|s.is_empty())) {
+        return Err(vi("Ảnh chụp tuổi nợ không hợp lệ."));
+    }
+    if markers.first().is_some_and(|m|m["rows"].as_u64()!=Some(rows.iter().filter(|r|r["kind"]=="ageing").count() as u64)) {
+        return Err(vi("Chưa đủ các dòng dữ liệu ảnh chụp tuổi nợ; hãy kéo lại từ đầu."));
+    }
+    tx.execute("DELETE FROM sync_ageing_rows",[])?;
+    tx.execute("DELETE FROM sync_state WHERE key IN('ageing_snapshot_id','ageing_snapshot_at')",[])?;
+    if let Some(marker)=markers.first() {
+        tx.execute("INSERT INTO sync_state VALUES('ageing_snapshot_id',?1)",[marker["id"].as_str().unwrap()])?;
+        tx.execute("INSERT INTO sync_state VALUES('ageing_snapshot_at',?1)",[snapshot_at.to_string()])?;
+    }
     let mut customer_rows=Vec::new();
     let mut supplier_rows=Vec::new();
     for row in rows {
         let d=&row["data"];
         match row["kind"].as_str().unwrap_or("") {
+            "ageing"=>{
+                if markers.is_empty() {return Err(vi("Thiếu dấu hoàn tất ảnh chụp tuổi nợ."));}
+                let data:crate::reports::AgeingSnapshotRow=serde_json::from_value(d.clone()).map_err(|_|vi("Dữ liệu tuổi nợ không hợp lệ."))?;
+                if data.code.trim().is_empty() || data.name.trim().is_empty() {return Err(vi("Thiếu mã hoặc tên đối tượng tuổi nợ."));}
+                tx.execute("INSERT INTO sync_ageing_rows(payload) VALUES(?1)",[serde_json::to_string(&data).map_err(|_|rusqlite::Error::InvalidQuery)?])?;
+            },
             "period_snapshot"=>{},
             "period"=>{
                 if period_markers!=1 {return Err(vi("Thiếu trạng thái kỳ từ máy chủ."));}
@@ -1394,6 +1434,7 @@ pub(crate) fn receive_snapshot(db:&mut Connection,rows:&[serde_json::Value],snap
     for (key,value) in [("stock_snapshot_at",snapshot_at),("last_success_at",unix_now())] {
         tx.execute("INSERT INTO sync_state VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![key,value.to_string()])?;
     }
+    tx.execute("INSERT INTO sync_state VALUES('ageing_pull_state',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[if markers.is_empty(){"incomplete"}else{"complete"}])?;
     tx.commit()
 }
 
@@ -1404,6 +1445,8 @@ pub fn store_pairing_actor(db:&Connection,name:&str,role:&str)->rusqlite::Result
 pub fn store_paired_device(db:&Connection,token:&str,name:&str,role:&str)->rusqlite::Result<()>{
     if name.trim().is_empty() || !matches!(role,"director"|"accountant"){return Err(vi("Người dùng ghép nối không hợp lệ."))}
     let tx=db.unchecked_transaction()?;store_pairing_actor(&tx,name,role)?;
+    tx.execute("DELETE FROM sync_state WHERE key IN('ageing_snapshot_id','ageing_snapshot_at','ageing_pull_state')",[])?;
+    tx.execute("DELETE FROM sync_ageing_rows",[])?;
     tx.execute("INSERT INTO sync_state VALUES('device_token',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[token])?;tx.commit()
 }
 
@@ -1424,4 +1467,10 @@ pub(crate) fn pending_batches(db:&Connection,mut req:PushRequest)->rusqlite::Res
     }
     if !req.documents.is_empty(){batches.push(req);}
     Ok(batches)
+}
+
+/// Pairing, rather than a UI-supplied role, selects server-owned debt data.
+pub(crate) fn is_paired_client(db:&Connection)->rusqlite::Result<bool> {
+    let exists:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='sync_state')",[],|r|r.get(0))?;
+    Ok(exists && state_value(db,"device_token")?.is_some())
 }

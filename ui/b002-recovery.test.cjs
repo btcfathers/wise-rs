@@ -37,3 +37,10 @@ test('B002 delayed receipt read cannot revive another profile view after sign-ou
   assert.equal(u.get('#held-write-status').textContent,'');
   assert.equal(u.get('#held-write-review').hidden,true);
 });
+test('B002 recovery audit entries describe isolation and review in Vietnamese',async()=>{
+  const u=fixture(async()=>['quarantine_write_intent','review_write_intent'].map(action=>({occurred_at:30,actor_name:'Invented director',actor_role:'director',machine_id:'FAKE',action,object_type:'write_intent',object_id:'FAKE-AUDIT-INTENT',metadata_json:'{}'})));
+  await u.get('#audit-refresh').listeners.click();
+  const html=u.get('#audit-list').innerHTML;
+  assert.match(html,/Giữ riêng giao dịch để đối soát/);assert.match(html,/Xác nhận đối soát giao dịch/);
+  assert.doesNotMatch(html,/quarantine_write_intent|review_write_intent|write_intent|Thao tác khác|Đối tượng khác/);
+});

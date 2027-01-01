@@ -58,3 +58,7 @@ Native WebKit exercises actual bubbling submit/click events, visible recovery,
 no draft-payload disclosure, explicit review and profile-switch cleanup.
 
 Physical two-machine operation and real data remain HOLD.
+
+Final audit-copy check: the new isolation/review events initially displayed a
+fallback action label. A rendering regression failed before explicit Vietnamese
+labels were added and passed afterward. Final complete counts are in README.md.

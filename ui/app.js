@@ -989,6 +989,7 @@ function userMessage(value) {
     term=>terms[term.toLowerCase().replaceAll("-","_")]);
 }
 const auditLabels={
+  quarantine_write_intent:"Giữ riêng giao dịch để đối soát",review_write_intent:"Xác nhận đối soát giao dịch",write_intent:"Giao dịch đang chờ",
   director:"Giám đốc",accountant:"Kế toán",create:"Tạo mới",create_sale:"Ghi phiếu bán",cancel:"Hủy",replace:"Thay thế",
   request_cancellation:"Yêu cầu hủy / thay thế",approve_cancellation:"Duyệt hủy / thay thế",reject_cancellation:"Từ chối hủy / thay thế",
   close_period:"Khóa kỳ",reopen_period:"Mở lại kỳ",setup_director_pin:"Đặt PIN Giám đốc",change_director_pin:"Đổi PIN Giám đốc",

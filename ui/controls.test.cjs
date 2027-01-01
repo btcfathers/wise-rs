@@ -11,6 +11,7 @@ function rule(selector){
   return [...css.matchAll(/([^{}]+)\{([^{}]+)\}/g)].filter(m=>m[1].trim()===selector).map(m=>m[2]).join('\n');
 }
 const run=(u,code)=>vm.runInContext(code,u.context);
+const csvFile=(name,text)=>({name,arrayBuffer:async()=>new TextEncoder().encode(await text()).buffer});
 const report={dry_run:true,total_rows:1,accepted_rows:1,imported_rows:0,skipped_rows:0,errors:[]};
 async function preview(u){
   const form=u.get('#import-form');
@@ -94,7 +95,7 @@ test('CSV chooser accepts CSV and the preview action owns a full unwrapped row',
 test('choosing CSV loads text, invalidates earlier review and never writes or previews automatically',async()=>{
   const u=fixture(async()=>report);await preview(u);
   const chooser=u.get('#import-file');assert.equal(typeof chooser.listeners.change,'function');
-  await chooser.listeners.change({currentTarget:{files:[{name:'invented.csv',text:async()=> 'code,name\nFAKE2,Khách giả mới'}]}});
+  await chooser.listeners.change({currentTarget:{files:[csvFile('invented.csv',async()=> 'code,name\nFAKE2,Khách giả mới')]}});
   assert.equal(u.get('#import-form [name=csv]').value,'code,name\nFAKE2,Khách giả mới');
   assert.equal(u.get('#import-retry').disabled,true);
   await u.get('#import-retry').listeners.click();assert.equal(u.calls.length,1);
@@ -110,7 +111,7 @@ test('editing CSV during preview cannot authorize the older contents for writing
 test('failed CSV reading preserves typed contents and leaves writing locked',async()=>{
   const u=fixture();u.get('#import-form [name=csv]').value='invented typed text';
   const handler=u.get('#import-file').listeners.change;assert.equal(typeof handler,'function');
-  await handler({currentTarget:{files:[{name:'invented.csv',text:async()=>{throw Error('Không đọc được tệp giả');}}]}});
+  await handler({currentTarget:{files:[csvFile('invented.csv',async()=>{throw Error('Không đọc được tệp giả');})]}});
   assert.equal(u.get('#import-form [name=csv]').value,'invented typed text');
   assert.equal(u.get('#import-retry').disabled,true);assert.equal(u.calls.length,0);
   assert.match(u.get('#catalog-status').textContent,/Không đọc được/);
@@ -118,9 +119,9 @@ test('failed CSV reading preserves typed contents and leaves writing locked',asy
 test('typing during a file read preserves new text and unlocks preview when that read finishes',async()=>{
   let finish;
   const u=fixture();
-  const pending=u.get('#import-file').listeners.change({currentTarget:{files:[{text:()=>new Promise(r=>{finish=r;})}]}});
+  const pending=u.get('#import-file').listeners.change({currentTarget:{files:[csvFile('invented.csv',()=>new Promise(r=>{finish=r;}))]}});
   u.get('#import-form [name=csv]').value='new invented CSV';
-  u.get('#import-form').listeners.input();finish('old invented CSV');await pending;
+  u.get('#import-form').listeners.input({target:{matches:s=>s==='textarea[name=csv]'}});finish('old invented CSV');await pending;
   assert.equal(u.get('#import-form [name=csv]').value,'new invented CSV');
   assert.equal(u.get('#import-preview').disabled,false);
   assert.equal(u.get('#import-retry').disabled,true);
@@ -128,8 +129,8 @@ test('typing during a file read preserves new text and unlocks preview when that
 test('a newer file read owns preview availability and wins over a delayed older file',async()=>{
   const u=fixture();let first,last;
   const handler=u.get('#import-file').listeners.change;
-  const old=handler({currentTarget:{files:[{text:()=>new Promise(r=>{first=r;})}]}});
-  const current=handler({currentTarget:{files:[{text:()=>new Promise(r=>{last=r;})}]}});
+  const old=handler({currentTarget:{files:[csvFile('invented-a.csv',()=>new Promise(r=>{first=r;}))]}});
+  const current=handler({currentTarget:{files:[csvFile('invented-b.csv',()=>new Promise(r=>{last=r;}))]}});
   first('old invented CSV');await old;
   assert.equal(u.get('#import-preview').disabled,true);
   last('current invented CSV');await current;
@@ -210,7 +211,10 @@ test('HTML labels, help, placeholders and accessible names use user-facing Vietn
 });
 test('application display literals omit internal implementation terminology',()=>{
   // Strip markup attributes, not words in plain status/error literals.
-  const copy=scriptLiterals(app).filter(s=>!/^#[\w-]+(?:\s+\[name=[\w-]+\])?$/.test(s))
+  // Exact downloadable CSV headers are exchange data, not interface copy.
+  // Native WebKit separately verifies they do not appear in visible text.
+  const headers=new Set(['code,name,base_unit','code,name,kind','code,name','source_id,code,amount,debt_date']);
+  const copy=scriptLiterals(app).filter(s=>!headers.has(s)&&!/^#[\w-]+(?:\s+\[name=[\w-]+\])?$/.test(s))
     .map(s=>s.includes('<')?htmlCopy(s):s);
   for(const text of copy)assert.doesNotMatch(text,internalTerms);
 });

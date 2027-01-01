@@ -1166,8 +1166,33 @@ document.querySelector("#period-refresh").addEventListener("click",async()=>{try
   const label=s.source==="server_cache"?`Máy chủ quản lý khóa kỳ · bản sao trên máy trạm · cập nhật ${s.snapshot_at?invoiceDate(s.snapshot_at):"chưa nhận đủ dữ liệu từ máy chủ"}. Máy trạm không được đóng/mở kỳ.`:"Trạng thái khóa kỳ tại máy chủ / máy độc lập.";
   document.querySelector("#period-list").innerHTML=`<p>${esc(label)}</p>`+s.periods.map(p=>`<article>${esc(p.period_key)} · ${p.status==="closed"?"Đã khóa":"Đang mở"} · Từ ${invoiceDate(p.from_ts)} đến trước ${invoiceDate(p.to_ts)}</article>`).join("")+(s.periods.length?"":"<p>Chưa có kỳ nào được ghi nhận trong dữ liệu này.</p>");
 }catch(err){showError(err);}});
-let reviewedImport=null, importRevision=0, importFileRead=0, importFirstResult=null;
-function invalidateImport() {
+const unsupportedCsv="WISE chưa hỗ trợ Excel (.xlsx). Xuất thành CSV UTF-8 rồi chọn lại.";
+function validateCsvText(text){
+  if(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\ufffd]/u.test(text))throw Error("Tệp chứa nội dung không hợp lệ. "+unsupportedCsv);
+  const csv=text.replace(/^\ufeff/,"");
+  if(!csv.trim())throw Error("Tệp CSV trống. Hãy chọn tệp có hàng tên cột và nội dung cần kiểm tra.");
+  return csv;
+}
+async function readCsvFile(file){
+  if(!/\.csv$/i.test(file.name||""))throw Error(unsupportedCsv);
+  const bytes=new Uint8Array(await file.arrayBuffer());
+  if(bytes[0]===0x50 && bytes[1]===0x4b && [3,5,7].includes(bytes[2]) && [4,6,8].includes(bytes[3]))throw Error(unsupportedCsv);
+  let text;try{text=new TextDecoder("utf-8",{fatal:true}).decode(bytes);}catch{throw Error("Tệp có mã hóa hỏng. "+unsupportedCsv);}
+  return validateCsvText(text);
+}
+const importTemplates={products:["Mặt hàng","mat-hang","code,name,base_unit"],customers:["Khách hàng","khach-hang","code,name,kind"],suppliers:["Nhà cung cấp","nha-cung-cap","code,name"],customer_debts:["Nợ khách hàng","no-khach-hang","source_id,code,amount,debt_date"],supplier_debts:["Nợ nhà cung cấp","no-nha-cung-cap","source_id,code,amount,debt_date"]};
+function csvTemplate(kind){const template=importTemplates[kind];if(!template)throw Error("Chọn loại dữ liệu cần nhập trước khi tải mẫu.");return template[2]+"\r\n";}
+document.querySelector("#import-template").addEventListener("click",()=>{
+  const kind=document.querySelector("#import-form [name=kind]").value;
+  const url=URL.createObjectURL(new Blob([csvTemplate(kind)],{type:"text/csv;charset=utf-8"}));
+  const link=document.createElement("a");link.href=url;link.download="wise-mau-"+importTemplates[kind][1]+".csv";link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),0);
+});
+let reviewedImport=null, importRevision=0, importFileRead=0, importFirstResult=null, importInvalidSelection=false;
+function invalidateImport(event) {
+  if(event?.target?.matches?.("textarea[name=csv]")){
+    importInvalidSelection=false;document.querySelector("#import-preview").disabled=false;
+  }
   importRevision++;
   importFirstResult=null;
   document.querySelector("#import-first-result").innerHTML="";
@@ -1180,31 +1205,37 @@ document.querySelector("#import-form").addEventListener("change",invalidateImpor
 document.querySelector("#import-file").addEventListener("change",async event=>{const submittedForm=event.currentTarget;
   const file=submittedForm.files?.[0];
   if(!file)return;
-  invalidateImport();
+  invalidateImport();importInvalidSelection=true;
+  document.querySelector("#import-filename").textContent="Đã chọn tệp: "+file.name;
   const revision=importRevision, epoch=statusEpoch, read=++importFileRead;
   const button=document.querySelector("#import-preview");
   button.disabled=true;
   try {
-    const csv=await file.text();
+    const csv=await readCsvFile(file);
     if(revision!==importRevision)return;
+    importInvalidSelection=false;
     document.querySelector("#import-form [name=csv]").value=csv;
     document.querySelector("#import-result").textContent="Đã đọc CSV. Bấm Xem trước để kiểm tra từng dòng trước khi ghi.";
   } catch(error) {
-    if(revision===importRevision)showError(error,epoch);
+    if(read===importFileRead){
+      submittedForm.value="";importInvalidSelection=true;
+      document.querySelector("#import-filename").textContent="Tệp không hợp lệ: "+file.name;
+      showError(error,epoch);
+    }
   } finally {
     // A newer chooser read owns the button until that read finishes.
-    if(read===importFileRead)button.disabled=false;
+    if(read===importFileRead)button.disabled=importInvalidSelection;
   }
 });
 function renderImport(r){document.querySelector("#import-result").innerHTML=`<p>${r.dry_run?"Xem trước, chưa ghi":"Kết quả ghi / thử lại"} · Dòng hợp lệ: ${r.accepted_rows} · Đã ghi lần này: ${r.imported_rows} · Bỏ qua: ${r.skipped_rows} · Lỗi: ${r.errors.length}</p>`+r.errors.map(e=>`<article class="error">Dòng ${e.row}: ${esc(userMessage(e.message))}</article>`).join("");}
 document.querySelector("#import-form").addEventListener("submit",async event=>{const submittedForm=event.currentTarget;
   event.preventDefault();
-  if(document.querySelector("#import-preview").disabled)return;
+  if(importInvalidSelection || document.querySelector("#import-preview").disabled)return;
   invalidateImport();
   const revision=importRevision;
   document.querySelector("#import-preview").disabled=true;
   try {
-    const form=new FormData(submittedForm),data={kind:form.get("kind"),csv:form.get("csv")};
+    const form=new FormData(submittedForm),data={kind:form.get("kind"),csv:validateCsvText(form.get("csv")||"")};
     const result=await call("import_legacy_csv",{...data,dryRun:true,now:Math.floor(Date.now()/1000)});
     if(revision!==importRevision)return;
     renderImport(result);

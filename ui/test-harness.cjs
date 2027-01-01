@@ -11,7 +11,7 @@ function fixture(onCommand,{bridge='global',savedRole=null,storage:sharedStorage
   const window={crypto:require('node:crypto').webcrypto,open(){return {document:{write(h){printed=h;},close(){}}};}};
   if(bridge==='global')window.__TAURI__={core:api};
   if(bridge==='internals')window.__TAURI_INTERNALS__=api;
-  const context=vm.createContext({Event,FormData:class {constructor(form){this.data=form.values;}get(k){return this.data[k];}},document,localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},window});
+  const context=vm.createContext({Event,TextDecoder,FormData:class {constructor(form){this.data=form.values;}get(k){return this.data[k];}},document,localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},window});
   vm.runInContext(fs.readFileSync(`${__dirname}/app.js`,'utf8'),context);
   vm.runInContext('writeScope="FAKE-SCOPE"',context);
   return {context,calls,storage,documentEvent:async(type,event={})=>{for(const h of documentHandlers[type]||[])await h(event);},get:s=>document.querySelector(s),click:dataset=>Promise.all((documentHandlers.click||[]).map(h=>h({target:{dataset}}))),html(s,size='A4'){context.input=s;context.paper=size;vm.runInContext('printInvoice(input,paper)',context);return document.querySelector('#invoice-preview')?.srcdoc||printed;}};

@@ -456,6 +456,9 @@
             </section>
             <section class="card" data-pane="Nhập CSV">
               <h2>Nhập dữ liệu từ CSV và thử lại dòng lỗi</h2>
+              <ol id="import-steps" aria-label="Các bước nhập dữ liệu"><li>Chọn tệp CSV</li><li>Xem trước</li><li>Ghi (chỉ sau kiểm tra)</li></ol>
+              <p>Xuất tệp bằng CSV UTF-8. WISE chưa hỗ trợ Excel (.xlsx). Mẫu tải xuống chỉ có hàng tên cột, không có dữ liệu.</p>
+              <button id="import-template" type="button" class="secondary">Tải mẫu CSV trống theo loại đã chọn</button>
               <form id="import-form">
                 <label>Loại <select name="kind"><option value="customer_debts">Nợ khách hàng</option><option value="supplier_debts">Nợ nhà cung cấp</option><option value="products">Mặt hàng</option><option value="customers">Khách hàng</option><option value="suppliers">Nhà cung cấp</option></select></label>
                 <div class="form-field"><label for="import-file" class="field-label">Chọn tệp CSV từ máy</label><div class="file-picker"><input id="import-file" hidden type="file" accept=".csv,text/csv" aria-describedby="import-filename"><button id="import-choose" type="button" aria-controls="import-file" aria-label="Chọn tệp CSV từ máy" aria-describedby="import-filename">Chọn tệp</button></div><span id="import-filename" class="field-help" role="status">Chưa chọn tệp</span></div>

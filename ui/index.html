@@ -1,11 +1,11 @@
 <!doctype html>
 <html lang="vi">
   <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#f5f7fa" />
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#f5f7fa">
     <title>WISE</title>
-    <link rel="stylesheet" href="./styles.css" />
+    <link rel="stylesheet" href="./styles.css">
   </head>
   <body>
     <main id="setup-card" class="setup-card">
@@ -31,57 +31,394 @@
         <p id="selected-role"></p>
         <button id="change-role" class="secondary" type="button">Chọn lại</button>
       </section>
-    <section id="auth-panel" hidden aria-labelledby="auth-heading">
-      <h2 id="auth-heading">Đăng nhập WISE</h2>
-      <p id="auth-status" role="status" aria-live="polite"></p>
-      <form id="auth-form">
-        <label><span id="auth-name-label">Tên hồ sơ</span><input id="auth-name" name="name" autocomplete="username" required /></label>
-        <label>Mã máy <input id="auth-machine" name="machineId" aria-describedby="auth-machine-hint" required /><small id="auth-machine-hint">Ví dụ: QUAY-01. Khi đăng nhập lại, dùng đúng mã máy đã tạo cùng hồ sơ.</small></label>
-        <p id="auth-director-role" hidden>Quyền: Giám đốc</p>
-        <label id="auth-role-label">Quyền hồ sơ <select id="auth-role" name="role" required><option value="">Chọn quyền hồ sơ</option><option value="director">Giám đốc</option><option value="accountant">Kế toán</option></select></label>
-        <label>PIN <input id="auth-pin" name="pin" type="password" autocomplete="current-password" /></label>
-        <label id="auth-confirm-label" hidden>Nhập lại PIN <input id="auth-pin-confirm" name="pinConfirm" type="password" autocomplete="new-password" /></label>
-        <button id="auth-submit">Đăng nhập</button>
-      </form>
-    </section>
+      <section id="auth-panel" hidden aria-labelledby="auth-heading">
+        <h2 id="auth-heading">Đăng nhập WISE</h2>
+        <p id="auth-status" role="status" aria-live="polite"></p>
+        <form id="auth-form">
+          <label><span id="auth-name-label">Tên hồ sơ</span><input id="auth-name" name="name" autocomplete="username" required></label>
+          <label>Mã máy <input id="auth-machine" name="machineId" aria-describedby="auth-machine-hint" required><small id="auth-machine-hint">Ví dụ: QUAY-01. Khi đăng nhập lại, dùng đúng mã máy đã tạo cùng hồ sơ.</small></label>
+          <p id="auth-director-role" hidden>Quyền: Giám đốc</p>
+          <label id="auth-role-label">Quyền hồ sơ <select id="auth-role" name="role" required><option value="">Chọn quyền hồ sơ</option><option value="director">Giám đốc</option><option value="accountant">Kế toán</option></select></label>
+          <label>PIN <input id="auth-pin" name="pin" type="password" autocomplete="current-password"></label>
+          <label id="auth-confirm-label" hidden>Nhập lại PIN <input id="auth-pin-confirm" name="pinConfirm" type="password" autocomplete="new-password"></label>
+          <button id="auth-submit">Đăng nhập</button>
+        </form>
+      </section>
     </main>
     <main id="catalog-app" class="catalog-app" hidden>
-      <header class="catalog-header"><div><p class="eyebrow">WISE · DANH MỤC</p><h1>Quản lý kho và mặt hàng</h1></div><button id="role-back" class="secondary" type="button">Đổi vai trò</button></header>
-      <p id="actor-summary"></p><button id="switch-user" type="button">Đăng nhập / đổi hồ sơ</button>
-      <section id="sync-panel"><h2>Đồng bộ</h2><p id="sync-summary">Đang đọc trạng thái đồng bộ…</p><p id="sync-server-status" aria-live="polite">Chưa mở máy chủ đồng bộ.</p><div id="sync-conflict-list" class="catalog-list" aria-live="polite"></div><h3>Công nợ nhà cung cấp</h3><div id="sync-supplier-list" class="catalog-list"></div><h3>Tiền nhà cung cấp phải hoàn</h3><div id="sync-refund-list" class="catalog-list" aria-live="polite"></div><p id="negative-stock-summary">Chưa có dữ liệu đối soát tồn âm.</p><div id="negative-stock-list" class="catalog-list"></div><label>Địa chỉ máy chủ (IP Tailscale:cổng) <input id="sync-server-addr" placeholder="100.x.x.x:8787" /></label> <button id="sync-now" type="button">Đồng bộ ngay</button> <button id="sync-serve" type="button">Mở máy chủ đồng bộ</button></section>
-      <p id="catalog-status" aria-live="polite"></p>
-      <section><h2>Tìm mặt hàng</h2><input id="product-search" type="search" placeholder="Mã, tên, quy cách hoặc mã vạch" /><div id="search-results" class="catalog-list"></div></section>
-      <div class="catalog-grid">
-        <section><h2>Kho</h2><form id="warehouse-form"><input name="id" type="hidden" /><input name="code" required placeholder="Mã kho" /><input name="name" required placeholder="Tên kho" /><button>Lưu kho</button><button type="reset" class="secondary">Mới</button></form><div id="warehouses" class="catalog-list"></div></section>
-        <section><h2>Nhóm hàng</h2><form id="group-form"><input name="id" type="hidden" /><input name="name" required placeholder="Tên nhóm" /><select name="defaultWarehouse"><option value="">Chưa có kho mặc định</option></select><button>Lưu nhóm</button><button type="reset" class="secondary">Mới</button></form><div id="groups" class="catalog-list"></div></section>
+      <aside class="sidebar">
+        <div class="brand">
+          <b>WISE</b>
+          <span id="sidebar-store">Quản lý cửa hàng</span>
+        </div>
+        <nav id="module-nav" aria-label="Module nghiệp vụ">
+          <button type="button" data-module="overview" aria-controls="module-overview" aria-current="page">Tổng quan</button>
+          <button type="button" data-module="sales" aria-controls="module-sales" aria-current="false">Bán hàng</button>
+          <button type="button" data-module="inventory" aria-controls="module-inventory" aria-current="false">Kho</button>
+          <button type="button" data-module="purchasing" aria-controls="module-purchasing" aria-current="false">Mua hàng</button>
+          <button type="button" data-module="debt" aria-controls="module-debt" aria-current="false">Công nợ</button>
+          <button type="button" data-module="expenses" aria-controls="module-expenses" aria-current="false">Chi phí</button>
+          <button type="button" data-module="reports" aria-controls="module-reports" aria-current="false">Báo cáo</button>
+          <button type="button" data-module="system" aria-controls="module-system" aria-current="false">Hệ thống</button>
+        </nav>
+        <p class="sidebar-note">Làm việc trên máy này<br>Tiếp tục bán hàng khi mất mạng</p>
+      </aside>
+      <div class="workspace">
+        <header id="app-topbar" class="app-topbar">
+          <div class="topbar-title">
+            <p class="eyebrow">KHÔNG GIAN LÀM VIỆC</p>
+            <h1 id="screen-title">Tổng quan</h1>
+          </div>
+          <div class="session">
+            <p id="actor-summary"></p>
+            <p id="topbar-sync" role="status">Chưa có trạng thái đồng bộ.</p>
+          </div>
+          <div class="topbar-actions">
+            <button id="switch-user" type="button" class="secondary">Đăng nhập / đổi hồ sơ</button>
+            <button id="role-back" class="secondary" type="button">Đổi vai trò</button>
+          </div>
+        </header>
+        <div id="module-content" class="module-content">
+          <p id="catalog-status" aria-live="polite"></p>
+          <div id="module-overview" class="module-screen" data-module-screen="overview" aria-label="Tổng quan">
+            <section class="card">
+              <h2>Trạng thái trên máy này</h2>
+              <p id="sync-summary">Đang đọc trạng thái đồng bộ…</p>
+              <p id="negative-stock-summary">Chưa có dữ liệu đối soát tồn âm.</p>
+              <p>Giá vốn và công nợ còn tạm tính khi chưa đối soát đủ với máy chủ. Không suy ra kết nối hiện tại từ lần đồng bộ trước.</p>
+            </section>
+            <section class="card">
+              <h2>Thao tác thường dùng</h2>
+              <button type="button" data-open-module="sales">Tạo phiếu bán</button>
+              <button type="button" data-open-module="inventory">Quản lý kho</button>
+              <button type="button" data-open-module="debt">Xem công nợ</button>
+            </section>
+            <section class="card" id="sync-panel">
+              <h2>Xung đột cần đối soát</h2>
+              <div id="sync-conflict-list" class="catalog-list" aria-live="polite"></div>
+            </section>
+          </div>
+          <div id="module-sales" class="module-screen" data-module-screen="sales" aria-label="Bán hàng" hidden>
+            <div id="sales-section">
+              <section class="card">
+                <h2>Lập phiếu bán</h2>
+                <form id="sale-line-form" class="product-form">
+                  <label>Khách <select name="customer" required></select></label>
+                  <label>Bậc giá <select name="tier"><option value="retail">Giá lẻ</option><option value="trade">Giá thợ</option><option value="project">Giá công trình</option></select></label>
+                  <label>Mặt hàng<select name="product" required><option value="">Chọn mặt hàng</option></select></label>
+                  <label>Đơn vị<select name="unit" required><option value="">Đơn vị bán</option></select></label>
+                  <label>Số lượng (tối đa 3 chữ số lẻ)<input name="quantity" required inputmode="decimal" placeholder="Số lượng"></label>
+                  <label>Kho xuất<select name="warehouse" required><option value="">Kho xuất</option></select></label>
+                  <label>Đơn giá (đ / đơn vị gốc)<input name="unitPrice" required type="number" min="0" step="1" placeholder="Đơn giá đ/đv gốc"></label>
+                  <button type="button" id="add-sale-line">Thêm dòng bán</button>
+                </form>
+                <div id="sale-draft" class="catalog-list"></div>
+                <form id="sale-form">
+                  <label>Chiết khấu (đ)<input name="discount" type="number" min="0" step="1" value="0" placeholder="Chiết khấu (đ)"></label>
+                  <label>Thanh toán ngay (đ)<input name="paid" type="number" min="0" step="1" value="0" placeholder="Đã trả (đ)"></label>
+                  <button id="sale-submit">Ghi phiếu bán</button>
+                  <button id="cancel-sale-edit" class="secondary" type="button" hidden>Bỏ sửa</button>
+                </form>
+              </section>
+              <section class="card">
+                <h2>Hóa đơn đã ghi</h2>
+                <label>Tìm hóa đơn theo mã BH<input id="invoice-search" type="search" placeholder="BH-…"></label>
+                <button id="invoice-reload" type="button">Tải lại danh sách hóa đơn</button>
+                <div id="sales" class="catalog-list"></div>
+                <section id="invoice-preview-panel" hidden>
+                  <h3>Xem trước hóa đơn</h3>
+                  <label>Khổ giấy <select id="invoice-paper"><option>A4</option><option>A5</option></select></label>
+                  <button id="invoice-print" type="button">In / Lưu PDF</button>
+                  <button id="invoice-close" type="button">Đóng xem trước</button>
+                  <iframe id="invoice-preview" title="Xem trước hóa đơn"></iframe>
+                </section>
+                <p>Danh sách trên máy này. Tra cứu hóa đơn máy khác tại máy chủ sau đồng bộ. In lại không ghi thêm giao dịch.</p>
+              </section>
+              <section class="card">
+                <h2>Khách hàng</h2>
+                <form id="customer-form">
+                  <h3>Khách hàng</h3>
+                  <label>Mã khách hàng<input name="code" placeholder="Mã khách đại lý"></label>
+                  <label>Tên khách hàng<input name="name" placeholder="Tên khách hàng"></label>
+                  <label>Loại khách hàng<select name="kind"><option value="dealer">Đại lý</option><option value="retail">Khách lẻ</option></select></label>
+                  <button>Lưu khách</button>
+                </form>
+                <div id="customers" class="catalog-list"></div>
+              </section>
+              <section class="card">
+                <h2>Bảng giá ba bậc</h2>
+                <form id="price-form">
+                  <h3>Bảng giá mặt hàng</h3>
+                  <label>Mặt hàng<select name="product" required><option value="">Chọn mặt hàng</option></select></label>
+                  <label>Giá lẻ (đ / đơn vị gốc)<input name="retail" required type="number" min="0" step="1" placeholder="Giá lẻ (đ/đv gốc)"></label>
+                  <label>Giá thợ (đ / đơn vị gốc)<input name="trade" required type="number" min="0" step="1" placeholder="Giá thợ (đ/đv gốc)"></label>
+                  <label>Giá công trình (đ / đơn vị gốc)<input name="project" required type="number" min="0" step="1" placeholder="Giá công trình (đ/đv gốc)"></label>
+                  <button>Lưu ba bậc giá</button>
+                </form>
+              </section>
+              <section class="card">
+                <h2>Serial sau bán và bảo hành</h2>
+                <form id="serial-sale-form" class="product-form">
+                  <label>Serial<input name="serial" required placeholder="Serial"></label>
+                  <label>Hóa đơn <select name="saleId" required></select></label>
+                  <label>Khách hàng<select name="customer" required><option value="">Khách hàng</option></select></label>
+                  <button>Gắn serial với phiếu bán</button>
+                </form>
+                <form id="serial-lookup-form">
+                  <label>Serial<input name="serial" required placeholder="Tra cứu serial bảo hành"></label>
+                  <button>Tra cứu</button>
+                </form>
+                <div id="serial-result" class="catalog-list"></div>
+                <p>Serial chỉ được ghi nhận cục bộ, chưa nhân bản qua đồng bộ. Đối soát tại máy ghi nhận.</p>
+              </section>
+              <section class="card">
+                <h2>Khách trả hàng / hàng thừa công trình</h2>
+                <form id="return-form" class="product-form">
+                  <label>Loại hàng trả<select name="kind"><option value="customer">Khách trả</option><option value="surplus">Hàng thừa công trình</option></select></label>
+                  <label>Khách hàng<select name="customer"><option value="">Khách (nếu có)</option></select></label>
+                  <label>Mặt hàng<select name="product" required><option value="">Mặt hàng</option></select></label>
+                  <label>Kho nhận / nhập<select name="warehouse" required><option value="">Kho nhận hàng tốt</option></select></label>
+                  <label>Số lượng (tối đa 3 chữ số lẻ)<input name="quantity" required inputmode="decimal" placeholder="Số lượng trả"></label>
+                  <label>ID dòng phiếu bán gốc (tùy chọn)<input name="saleLine" type="number" min="1" step="1" placeholder="ID dòng phiếu bán gốc (tùy chọn)"></label>
+                  <label><input name="damaged" type="checkbox"> Hỏng / xước</label>
+                  <button>Ghi phiếu trả</button>
+                </form>
+              </section>
+            </div>
+          </div>
+          <div id="module-inventory" class="module-screen" data-module-screen="inventory" aria-label="Kho" hidden>
+            <section class="card">
+              <h2>Tìm mặt hàng</h2>
+              <label>Mã, tên, quy cách hoặc mã vạch<input id="product-search" type="search" placeholder="Ví dụ: phi 21"></label>
+              <div id="search-results" class="catalog-list"></div>
+            </section>
+            <section class="card">
+              <h2>Kho</h2>
+              <form id="warehouse-form">
+                <label hidden>Mã định danh nội bộ<input name="id" type="hidden"></label>
+                <label>Mã kho<input name="code" required placeholder="Mã kho"></label>
+                <label>Tên kho<input name="name" required placeholder="Tên kho"></label>
+                <button>Lưu kho</button>
+                <button type="reset" class="secondary">Mới</button>
+              </form>
+              <div id="warehouses" class="catalog-list"></div>
+            </section>
+            <section class="card">
+              <h2>Nhóm hàng</h2>
+              <form id="group-form">
+                <label hidden>Mã định danh nội bộ<input name="id" type="hidden"></label>
+                <label>Tên nhóm hàng<input name="name" required placeholder="Tên nhóm"></label>
+                <label>Kho mặc định<select name="defaultWarehouse"><option value="">Chưa có kho mặc định</option></select></label>
+                <button>Lưu nhóm</button>
+                <button type="reset" class="secondary">Mới</button>
+              </form>
+              <div id="groups" class="catalog-list"></div>
+            </section>
+            <section class="card">
+              <h2>Mặt hàng</h2>
+              <form id="product-form" class="product-form">
+                <label hidden>Mã định danh nội bộ<input name="id" type="hidden"></label>
+                <label>Mã mặt hàng<input name="code" required placeholder="Mã mặt hàng"></label>
+                <label>Tên mặt hàng<input name="name" required placeholder="Tên mặt hàng"></label>
+                <label>Đơn vị gốc<input name="baseUnit" required placeholder="Ví dụ: mét"></label>
+                <label>Quy cách<input name="specification" placeholder="Quy cách, ví dụ phi 21"></label>
+                <label>Mã vạch (tùy chọn)<input name="barcode" placeholder="Mã vạch (tùy chọn)"></label>
+                <label>Nhóm hàng<select name="group"><option value="">Chưa phân nhóm</option></select></label>
+                <label>Kho mặc định<select name="defaultWarehouse"><option value="">Theo nhóm / chưa có</option></select></label>
+                <button>Lưu mặt hàng</button>
+                <button type="reset" class="secondary">Mới</button>
+              </form>
+              <div id="products" class="catalog-list"></div>
+            </section>
+            <section class="card">
+              <h2>Đơn vị quy đổi</h2>
+              <form id="unit-form">
+                <label>Mặt hàng<select name="product" required><option value="">Chọn mặt hàng</option></select></label>
+                <label>Tên đơn vị<input name="name" required placeholder="Tên đơn vị"></label>
+                <label>Tử số quy đổi (đơn vị gốc)<input name="numerator" required type="number" min="1" placeholder="Đơn vị gốc / đơn vị này"></label>
+                <label>Mẫu số quy đổi<input name="denominator" value="1" required type="number" min="1" aria-label="Mẫu số"></label>
+                <button>Thêm đơn vị</button>
+              </form>
+              <div id="units" class="catalog-list"></div>
+              <p>Đơn vị gốc có hệ số 1. Quy đổi dùng tử số / mẫu số chính xác; số lượng tối đa 3 chữ số thập phân.</p>
+            </section>
+            <section class="card" id="transfers-returns">
+              <h2>Chuyển kho</h2>
+              <form id="transfer-form" class="product-form">
+                <label>Mặt hàng<select name="product" required><option value="">Mặt hàng</option></select></label>
+                <label>Kho xuất<select name="source" required><option value="">Kho xuất</option></select></label>
+                <label>Kho nhận<select name="receiving" required><option value="">Kho nhận</option></select></label>
+                <label>Số lượng (tối đa 3 chữ số lẻ)<input name="quantity" required inputmode="decimal" placeholder="Số lượng, tối đa 3 số lẻ"></label>
+                <label>Cước / bốc xếp (đ)<input name="freight" type="number" min="0" step="1" value="0" placeholder="Phí chuyển (đ)"></label>
+                <button>Tạo phiếu xuất chuyển</button>
+              </form>
+              <div id="transfers" class="catalog-list"></div>
+            </section>
+            <section class="card">
+              <h2>Serial nhập kho</h2>
+              <form id="serial-intake-form" class="product-form">
+                <label>Serial<input name="serial" required placeholder="Serial"></label>
+                <label>Mặt hàng<select name="product" required><option value="">Mặt hàng</option></select></label>
+                <label>Kho nhận / nhập<select name="warehouse" required><option value="">Kho nhập</option></select></label>
+                <button>Ghi serial nhập kho</button>
+              </form>
+            </section>
+            <section class="card">
+              <h2>Tồn âm chi tiết</h2>
+              <div id="negative-stock-list" class="catalog-list"></div>
+            </section>
+          </div>
+          <div id="module-purchasing" class="module-screen" data-module-screen="purchasing" aria-label="Mua hàng" hidden>
+            <section class="card">
+              <h2>Lập phiếu nhập</h2>
+              <form id="purchase-line-form" class="product-form">
+                <label>Nhà cung cấp<select name="supplier" required><option value="">Chọn nhà cung cấp</option></select></label>
+                <label>Mặt hàng<select name="product" required><option value="">Chọn mặt hàng</option></select></label>
+                <label>Đơn vị<select name="unit" required><option value="">Đơn vị nhập</option></select></label>
+                <label>Số lượng mua<input name="paidQuantity" required inputmode="decimal" placeholder="SL mua"></label>
+                <label>Số lượng tặng<input name="freeQuantity" inputmode="decimal" value="0" placeholder="SL tặng"></label>
+                <label>Kho nhận / nhập<select name="warehouse" required><option value="">Kho nhập</option></select></label>
+                <label>Tiền hàng (đ)<input name="goodsValue" required type="number" min="0" step="1" placeholder="Tiền hàng (đ)"></label>
+                <button type="button" id="add-purchase-line">Thêm dòng</button>
+              </form>
+              <div id="purchase-draft" class="catalog-list"></div>
+              <form id="purchase-form">
+                <label>Cơ sở phân bổ <select name="basis"><option value="value">Theo giá trị hàng</option><option value="quantity">Theo số lượng</option></select></label>
+                <label>Cước / bốc xếp (đ)<input name="freight" type="number" min="0" step="1" value="0" placeholder="Cước/bốc xếp (đ)"></label>
+                <label>Chiết khấu (đ)<input name="discount" type="number" min="0" step="1" value="0" placeholder="Chiết khấu (đ)"></label>
+                <label>Thanh toán ngay (đ)<input name="paid" type="number" min="0" step="1" value="0" placeholder="Thanh toán ngay (đ)"></label>
+                <button>Lưu phiếu nhập</button>
+              </form>
+            </section>
+            <section class="card">
+              <h2>Phiếu nhập đã ghi</h2>
+              <div id="purchases" class="catalog-list"></div>
+            </section>
+            <section class="card">
+              <h2>Nhà cung cấp</h2>
+              <form id="supplier-form">
+                <label>Mã nhà cung cấp<input name="code" required placeholder="Mã nhà cung cấp"></label>
+                <label>Tên nhà cung cấp<input name="name" required placeholder="Tên nhà cung cấp"></label>
+                <button>Lưu nhà cung cấp</button>
+              </form>
+              <div id="suppliers" class="catalog-list"></div>
+            </section>
+          </div>
+          <div id="module-debt" class="module-screen" data-module-screen="debt" aria-label="Công nợ" hidden>
+            <section class="card">
+              <h2>Tuổi nợ theo mốc ngày</h2>
+              <form id="ageing-form">
+                <label>Đối tượng <select name="kind"><option value="customer">Khách hàng</option><option value="supplier">Nhà cung cấp</option></select></label>
+                <label>Mốc ngày (giờ Việt Nam) <input name="asOf" type="date" required></label>
+                <button>Xem tuổi nợ</button>
+              </form>
+              <div id="ageing-result" class="catalog-list" aria-live="polite"></div>
+            </section>
+            <section class="card" id="sync-debt-panel">
+              <h2>Công nợ nhà cung cấp</h2>
+              <div id="sync-supplier-list" class="catalog-list"></div>
+              <h3>Tiền nhà cung cấp phải hoàn</h3>
+              <div id="sync-refund-list" class="catalog-list" aria-live="polite"></div>
+            </section>
+            <section class="card">
+              <h2>Thu tiền khách hàng</h2>
+              <p>Mỗi phiếu gắn với một chứng từ đã ghi trên máy này. Không dùng cho nợ đầu kỳ. Backend chặn vượt dư; công nợ máy trạm có thể còn tạm tính.</p>
+              <form id="customer-payment-form">
+                <label>Hóa đơn bán gốc<select name="saleId" required><option value="">Chưa có chứng từ</option></select></label>
+                <label>Thời gian (giờ Việt Nam)<input name="paymentTime" type="datetime-local" required step="1"></label>
+                <label>Số tiền (đ)<input name="amount" type="number" required min="1" step="1"></label>
+                <button>Ghi phiếu thu</button>
+              </form>
+            </section>
+            <section class="card">
+              <h2>Trả tiền nhà cung cấp</h2>
+              <p>Mỗi phiếu gắn với một chứng từ đã ghi trên máy này. Không dùng cho nợ đầu kỳ. Backend chặn vượt dư; công nợ máy trạm có thể còn tạm tính.</p>
+              <form id="supplier-payment-form">
+                <label>Phiếu nhập gốc<select name="purchaseId" required><option value="">Chưa có chứng từ</option></select></label>
+                <label>Thời gian (giờ Việt Nam)<input name="paymentTime" type="datetime-local" required step="1"></label>
+                <label>Số tiền (đ)<input name="amount" type="number" required min="1" step="1"></label>
+                <button>Ghi phiếu trả NCC</button>
+              </form>
+            </section>
+          </div>
+          <div id="module-expenses" class="module-screen" data-module-screen="expenses" aria-label="Chi phí" hidden>
+            <section class="card">
+              <h2>Ghi chi phí kỳ</h2>
+              <p>Thuê kho, xăng dầu, lương và chi phí hoạt động. Cước nhập hàng ghi tại Mua hàng để phân bổ giá vốn.</p>
+              <form id="expense-form">
+                <label>Loại chi phí<select name="expenseType"><option value="rent">Thuê kho / mặt bằng</option><option value="fuel">Xăng dầu</option><option value="wages">Lương</option><option value="operating">Hoạt động khác</option></select></label>
+                <label>Thời gian nghiệp vụ (giờ Việt Nam)<input name="expenseTime" type="datetime-local" required step="1"></label>
+                <label>Số tiền (đ)<input name="amount" type="number" required min="1" step="1"></label>
+                <label>Diễn giải<textarea name="memo" required rows="3"></textarea></label>
+                <button>Ghi chi phí</button>
+              </form>
+              <p id="expense-result" role="status"></p>
+              <p>Chưa có lệnh liệt kê chi phí; màn hình này chỉ ghi phiếu và báo kết quả của lần ghi.</p>
+            </section>
+          </div>
+          <div id="module-reports" class="module-screen" data-module-screen="reports" aria-label="Báo cáo" hidden>
+            <section class="card">
+              <h2>Báo cáo theo kỳ</h2>
+              <p>Báo cáo từ dữ liệu trên máy này, có thể tạm tính khi chưa đồng bộ đủ. Khoảng ngày theo giờ Việt Nam: từ đầu ngày bắt đầu đến hết ngày kết thúc. Giá trị do backend trả về.</p>
+              <form id="report-form">
+                <label>Từ ngày<input name="from" type="date" required></label>
+                <label>Đến ngày<input name="to" type="date" required></label>
+                <label>Báo cáo<select name="kind"><option value="profit">Lợi nhuận</option><option value="product">Doanh thu theo mặt hàng</option><option value="industry">Doanh thu theo ngành hàng / kho xuất</option><option value="movement">Nhập – xuất – tồn</option></select></label>
+                <button>Xem báo cáo</button>
+              </form>
+              <div id="report-result" aria-live="polite">
+                <p>Chưa có báo cáo. Chọn kỳ và bấm Xem báo cáo.</p>
+              </div>
+            </section>
+          </div>
+          <div id="module-system" class="module-screen" data-module-screen="system" aria-label="Hệ thống" hidden>
+            <section class="card">
+              <h2>Kết nối và đồng bộ</h2>
+              <p id="sync-server-status" aria-live="polite">Chưa mở máy chủ đồng bộ.</p>
+              <label>Địa chỉ máy chủ (IP Tailscale:cổng)<input id="sync-server-addr" placeholder="100.x.x.x:8787"></label>
+              <button id="sync-now" type="button">Đồng bộ ngay</button>
+              <button id="sync-serve" type="button">Mở máy chủ đồng bộ</button>
+              <p id="system-sync-summary">Chưa có trạng thái đồng bộ.</p>
+            </section>
+            <section class="card">
+              <h2>Khóa kỳ</h2>
+              <button id="period-refresh" type="button">Xem trạng thái khóa kỳ</button>
+              <div id="period-list" class="catalog-list" aria-live="polite"></div>
+            </section>
+            <section class="card">
+              <h2>Import CSV và thử lại dòng lỗi</h2>
+              <form id="import-form">
+                <label>Loại <select name="kind"><option value="customer_debts">Nợ khách hàng</option><option value="supplier_debts">Nợ nhà cung cấp</option><option value="products">Mặt hàng</option><option value="customers">Khách hàng</option><option value="suppliers">Nhà cung cấp</option></select></label>
+                <label>Nội dung CSV có tiêu đề <textarea name="csv" rows="6" required></textarea></label>
+                <button>Xem trước, kiểm tra từng dòng</button>
+              </form>
+              <button id="import-retry" type="button" disabled>Ghi / thử lại nguồn lỗi đã xem trước</button>
+              <div id="import-result" class="catalog-list" aria-live="polite"></div>
+              <p>Xem trước trước khi ghi. Nợ: source_id,code,amount,debt_date; giữ nguyên source_id khi thử lại. Ngày YYYY-MM-DD, tiền nguyên đồng. Excel thật đang HOLD.</p>
+            </section>
+            <section class="card">
+              <h2>Nhật ký kiểm toán</h2>
+              <button id="audit-refresh" type="button">Đọc nhật ký</button>
+              <div id="audit-list" class="catalog-list" aria-live="polite"></div>
+            </section>
+            <section class="card">
+              <h2>Cấu hình in hóa đơn</h2>
+              <form id="invoice-store-form">
+                <label>Tên cửa hàng <input name="store"></label>
+                <label>Chân trang / thông tin thanh toán <input name="footer"></label>
+                <button>Lưu cấu hình in trên máy này</button>
+              </form>
+            </section>
+            <section class="card">
+              <h2>Sao lưu</h2>
+              <p>Chỉ Giám đốc được xem và sao lưu; backend kiểm tra quyền. Dùng thư mục đã cấu hình, không khôi phục trong màn hình này.</p>
+              <button id="backup-status" type="button" class="secondary">Xem trạng thái sao lưu</button>
+              <button id="backup-now" type="button">Sao lưu ngay</button>
+              <p id="backup-result" role="status">Chưa đọc trạng thái sao lưu.</p>
+            </section>
+          </div>
+        </div>
       </div>
-      <section><h2>Mặt hàng</h2><form id="product-form" class="product-form"><input name="id" type="hidden" /><input name="code" required placeholder="Mã mặt hàng" /><input name="name" required placeholder="Tên mặt hàng" /><input name="baseUnit" required placeholder="Đơn vị gốc, ví dụ mét hoặc cái" /><input name="specification" placeholder="Quy cách, ví dụ phi 21" /><input name="barcode" placeholder="Mã vạch (tùy chọn)" /><select name="group"><option value="">Chưa phân nhóm</option></select><select name="defaultWarehouse"><option value="">Theo nhóm / chưa có</option></select><button>Lưu mặt hàng</button><button type="reset" class="secondary">Mới</button></form><p>Khi sửa mặt hàng, đơn vị gốc đã tạo sẽ được giữ nguyên.</p><div id="products" class="catalog-list"></div></section>
-      <section><h2>Đơn vị của mặt hàng</h2><form id="unit-form"><select name="product" required><option value="">Chọn mặt hàng</option></select><input name="name" required placeholder="Tên đơn vị" /><input name="numerator" required type="number" min="1" placeholder="Đơn vị gốc / đơn vị này" /><input name="denominator" value="1" required type="number" min="1" aria-label="Mẫu số" /><button>Thêm đơn vị</button></form><p>Đơn vị gốc được tạo tự động với hệ số 1. Các hệ số là phân số chính xác.</p><div id="units" class="catalog-list"></div></section>
-      <section><h2>Nhập hàng</h2><form id="supplier-form"><input name="code" required placeholder="Mã nhà cung cấp" /><input name="name" required placeholder="Tên nhà cung cấp" /><button>Lưu nhà cung cấp</button></form><div id="suppliers" class="catalog-list"></div>
-        <form id="purchase-line-form" class="product-form"><select name="supplier" required><option value="">Chọn nhà cung cấp</option></select><select name="product" required><option value="">Chọn mặt hàng</option></select><select name="unit" required><option value="">Đơn vị nhập</option></select><input name="paidQuantity" required inputmode="decimal" placeholder="SL mua" /><input name="freeQuantity" inputmode="decimal" value="0" placeholder="SL tặng" /><select name="warehouse" required><option value="">Kho nhập</option></select><input name="goodsValue" required type="number" min="0" step="1" placeholder="Tiền hàng (đ)" /><button type="button" id="add-purchase-line">Thêm dòng</button></form>
-        <form id="purchase-form"><label>Cơ sở phân bổ <select name="basis"><option value="value">Theo giá trị hàng</option><option value="quantity">Theo số lượng</option></select></label><input name="freight" type="number" min="0" step="1" value="0" placeholder="Cước/bốc xếp (đ)" /><input name="discount" type="number" min="0" step="1" value="0" placeholder="Chiết khấu (đ)" /><input name="paid" type="number" min="0" step="1" value="0" placeholder="Thanh toán ngay (đ)" /><button>Lưu phiếu nhập</button></form><div id="purchase-draft" class="catalog-list"></div><div id="purchases" class="catalog-list"></div>
-      </section>
-      <section id="transfers-returns"><h2>Chuyển kho, hàng trả và serial bảo hành</h2>
-        <form id="transfer-form" class="product-form"><select name="product" required><option value="">Mặt hàng</option></select><select name="source" required><option value="">Kho xuất</option></select><select name="receiving" required><option value="">Kho nhận</option></select><input name="quantity" required inputmode="decimal" placeholder="Số lượng, tối đa 3 số lẻ" /><input name="freight" type="number" min="0" step="1" value="0" placeholder="Phí chuyển (đ)" /><button>Tạo phiếu xuất chuyển</button></form>
-        <div id="transfers" class="catalog-list"></div>
-        <form id="return-form" class="product-form"><select name="kind"><option value="customer">Khách trả</option><option value="surplus">Hàng thừa công trình</option></select><select name="customer"><option value="">Khách (nếu có)</option></select><select name="product" required><option value="">Mặt hàng</option></select><select name="warehouse" required><option value="">Kho nhận hàng tốt</option></select><input name="quantity" required inputmode="decimal" placeholder="Số lượng trả" /><input name="saleLine" type="number" min="1" step="1" placeholder="ID dòng phiếu bán gốc (tùy chọn)" /><label><input name="damaged" type="checkbox" /> Hỏng / xước</label><button>Ghi phiếu trả</button></form>
-        <form id="serial-intake-form" class="product-form"><input name="serial" required placeholder="Serial" /><select name="product" required><option value="">Mặt hàng</option></select><select name="warehouse" required><option value="">Kho nhập</option></select><button>Ghi serial nhập kho</button></form>
-
-      </section>
-      <section><h2>Khóa kỳ</h2><button id="period-refresh" type="button">Xem trạng thái khóa kỳ</button><div id="period-list" class="catalog-list" aria-live="polite"></div></section>
-      <section><h2>Import CSV và thử lại dòng lỗi</h2><p>Chỉ dùng dữ liệu đã kiểm tra. Xem trước trước khi ghi; giữ nguyên source_id khi thử lại công nợ. Các dòng đã ghi không bị ghi thêm.</p><form id="import-form"><label>Loại <select name="kind"><option value="customer_debts">Nợ khách hàng</option><option value="supplier_debts">Nợ nhà cung cấp</option><option value="products">Mặt hàng</option><option value="customers">Khách hàng</option><option value="suppliers">Nhà cung cấp</option></select></label><label>Nội dung CSV có tiêu đề <textarea name="csv" rows="6" required></textarea></label><button>Xem trước, kiểm tra từng dòng</button></form><p>Nợ: source_id,code,amount,debt_date · ngày YYYY-MM-DD · tiền nguyên đồng.</p><button id="import-retry" type="button" disabled>Ghi / thử lại nguồn lỗi đã xem trước</button><div id="import-result" class="catalog-list" aria-live="polite"></div></section>
-      <section><h2>Tuổi nợ theo mốc ngày</h2><form id="ageing-form"><label>Đối tượng <select name="kind"><option value="customer">Khách hàng</option><option value="supplier">Nhà cung cấp</option></select></label><label>Mốc ngày (giờ Việt Nam) <input name="asOf" type="date" required /></label><button>Xem tuổi nợ</button></form><div id="ageing-result" class="catalog-list" aria-live="polite"></div></section>
-      <section><h2>Nhật ký kiểm toán</h2><button id="audit-refresh" type="button">Đọc nhật ký</button><div id="audit-list" class="catalog-list" aria-live="polite"></div></section>
-      <section id="sales-section"><h2>Bán hàng</h2>
-        <div class="sales-grid"><form id="customer-form"><h3>Khách hàng</h3><input name="code" placeholder="Mã khách đại lý" /><input name="name" placeholder="Tên khách hàng" /><select name="kind"><option value="dealer">Đại lý</option><option value="retail">Khách lẻ</option></select><button>Lưu khách</button></form>
-          <form id="price-form"><h3>Bảng giá mặt hàng</h3><select name="product" required><option value="">Chọn mặt hàng</option></select><input name="retail" required type="number" min="0" step="1" placeholder="Giá lẻ (đ/đv gốc)" /><input name="trade" required type="number" min="0" step="1" placeholder="Giá thợ (đ/đv gốc)" /><input name="project" required type="number" min="0" step="1" placeholder="Giá công trình (đ/đv gốc)" /><button>Lưu ba bậc giá</button></form></div>
-        <div id="customers" class="catalog-list"></div>
-        <form id="sale-line-form" class="product-form"><label>Khách <select name="customer" required></select></label><label>Bậc giá <select name="tier"><option value="retail">Giá lẻ</option><option value="trade">Giá thợ</option><option value="project">Giá công trình</option></select></label><select name="product" required><option value="">Chọn mặt hàng</option></select><select name="unit" required><option value="">Đơn vị bán</option></select><input name="quantity" required inputmode="decimal" placeholder="Số lượng" /><select name="warehouse" required><option value="">Kho xuất</option></select><input name="unitPrice" required type="number" min="0" step="1" placeholder="Đơn giá đ/đv gốc" /><button type="button" id="add-sale-line">Thêm dòng bán</button></form>
-        <h3>Serial sau bán và tra cứu bảo hành</h3><p>Gắn serial cục bộ sau khi ghi hóa đơn. Serial chưa được nhân bản qua đồng bộ; cần đối soát tại máy ghi nhận.</p>
-        <form id="serial-sale-form" class="product-form"><input name="serial" required placeholder="Serial" /><label>Hóa đơn <select name="saleId" required></select></label><select name="customer" required><option value="">Khách hàng</option></select><button>Gắn serial với phiếu bán</button></form>
-        <form id="serial-lookup-form"><input name="serial" required placeholder="Tra cứu serial bảo hành" /><button>Tra cứu</button></form><div id="serial-result" class="catalog-list"></div>
-        <div id="sale-draft" class="catalog-list"></div><form id="sale-form"><input name="discount" type="number" min="0" step="1" value="0" placeholder="Chiết khấu (đ)" /><input name="paid" type="number" min="0" step="1" value="0" placeholder="Đã trả (đ)" /><button id="sale-submit">Ghi phiếu bán</button><button id="cancel-sale-edit" class="secondary" type="button" hidden>Bỏ sửa</button></form><label>Tìm hóa đơn theo mã BH <input id="invoice-search" type="search" placeholder="BH-…" /></label><button id="invoice-reload" type="button">Tải lại danh sách hóa đơn</button><p>Máy trạm lưu hóa đơn đã tạo tại máy này. Tra cứu các máy khác trên máy chủ sau đồng bộ.</p><div id="sales" class="catalog-list"></div><form id="invoice-store-form"><label>Tên cửa hàng <input name="store" /></label><label>Chân trang / thông tin thanh toán <input name="footer" /></label><button>Lưu cấu hình in trên máy này</button></form><section id="invoice-preview-panel" hidden><h3>Xem trước hóa đơn</h3><label>Khổ giấy <select id="invoice-paper"><option>A4</option><option>A5</option></select></label><button id="invoice-print" type="button">In / Lưu PDF</button><button id="invoice-close" type="button">Đóng xem trước</button><iframe id="invoice-preview" title="Xem trước hóa đơn"></iframe></section>
-      </section>
     </main>
     <script src="./app.js"></script>
   </body>
